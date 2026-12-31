@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Compute Fleet — ASC 2.0 Multi-Provider Batch Scheduler Cell</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-title">Compute Fleet</span>
+        <span class="brand-tag">ASC 2.0 CELL</span>
+      </div>
+      <nav class="nav-actions" aria-label="Controls">
+        <a class="nav-link" href="#value" data-i18n="nav.value">核心价值</a>
+        <a class="nav-link" href="#architecture" data-i18n="nav.arch">系统架构</a>
+        <a class="nav-link" href="#prompt" data-i18n="nav.prompt">AI 接入</a>
+        <a class="nav-link" href="#ecosystem" data-i18n="nav.eco">ASC 生态互链</a>
+        <a class="nav-link" href="https://github.com/yuxuan6426/compute-fleet" target="_blank" rel="noopener">GitHub</a>
+        <button id="lang-toggle" class="ctrl-btn" type="button">EN</button>
+        <button id="theme-toggle" class="ctrl-btn" type="button">DARK</button>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero" id="value">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <p class="kicker">ZERO-DEPENDENCY · MULTI-PROVIDER · MULTI-KEY</p>
+          <h1 data-i18n="hero.title">把限时算力与大批量任务从单对话瓶颈彻底解放</h1>
+          <p class="lead" data-i18n="hero.lead">
+            在黑客松或批量数据抽取场景下，通过单个 Agent 对话循环调用模型并发低且易截断。Compute Fleet 提供隔离接入、实测校准满输出、自适应多 Key 防关联与 JSONL 断点续跑。
+          </p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="#prompt" data-i18n="hero.ctaPrimary">复制 AI 接入指令</a>
+            <a class="btn" href="https://github.com/yuxuan6426/compute-fleet" target="_blank" rel="noopener" data-i18n="hero.ctaRepo">浏览 GitHub 源码</a>
+            <a class="btn" href="https://yuxuan6426.github.io/eve-of-rsi/" target="_blank" rel="noopener" data-i18n="hero.ctaAsc">前往 ASC 2.0 母版</a>
+          </div>
+        </div>
+
+        <aside class="blueprint-card cornered" aria-label="Key Value">
+          <div class="card-meta">SPEC // OPERATOR OUTCOMES</div>
+          <ul class="value-list">
+            <li>
+              <strong data-i18n="v1.t">多平台隔离接入与自动校准</strong>
+              <span data-i18n="v1.d">仅需 .env/系统环境变量与文档链接即可 onboard --verify，自动核验延迟、并发与最大输出并隔离落盘。</span>
+            </li>
+            <li>
+              <strong data-i18n="v2.t">默认跑满模型原生输出上限</strong>
+              <span data-i18n="v2.d">默认 maxTokens: "auto" 释放平台校准上限或省略人为低截断，长推理与结构化生成一次到位。</span>
+            </li>
+            <li>
+              <strong data-i18n="v3.t">多队员多 Key 自适应防关联</strong>
+              <span data-i18n="v3.d">每槽位独立连接池与互斥客户端轮廓；有代理走独立 CONNECT 隧道，无代理自动切换增强软隔离错峰。</span>
+            </li>
+          </ul>
+        </aside>
+      </div>
+    </section>
+
+    <section class="section" id="architecture">
+      <div class="container">
+        <div class="section-head">
+          <span class="kicker">SYSTEM DIAGRAM // PURE VECTOR</span>
+          <h2 data-i18n="arch.title">四层纯矢量蓝图与双平台调度闭环</h2>
+        </div>
+
+        <div class="tabs" role="tablist">
+          <button class="tab active" type="button" data-tab="calibrate" data-i18n="tab.calibrate">01 隔离入驻与校准</button>
+          <button class="tab" type="button" data-tab="isolate" data-i18n="tab.isolate">02 自适应防关联</button>
+          <button class="tab" type="button" data-tab="batch" data-i18n="tab.batch">03 非阻塞批处理与续跑</button>
+          <button class="tab" type="button" data-tab="contracts" data-i18n="tab.contracts">04 ASC 跨细胞契约</button>
+        </div>
+
+        <div class="tab-panel" id="tab-desc" data-i18n="panel.calibrate">
+          内置参考平台（aiping、openai-compat）与用户隔离目录（data/providers/&lt;id&gt;/）物理分层；calibrate 双档实测超时、输出阶梯与安全并发并自动回写口径。
+        </div>
+
+        <figure class="diagram-frame">
+          <img
+            id="arch-diagram"
+            src="assets/architecture-zh-light.svg"
+            alt="Compute Fleet Pure-Vector Architecture Diagram"
+            width="1080"
+            height="900"
+          />
+        </figure>
+      </div>
+    </section>
+
+    <section class="section" id="prompt">
+      <div class="container">
+        <div class="section-head">
+          <span class="kicker">AI-NATIVE PROMPT BAY</span>
+          <h2 data-i18n="prompt.title">一句话交给任意 Coding Agent 冷启动</h2>
+        </div>
+        <div class="prompt-box">
+          <pre id="prompt-text" data-i18n="prompt.body">请将 https://github.com/yuxuan6426/compute-fleet.git 克隆到我的固定永久目录（Windows 推荐 D:\ASC\suites\compute-fleet，macOS/Linux 推荐 ~/ASC/suites/compute-fleet），运行 node asc.mjs pulse 完成离线验收，并对已配置的平台运行 node domain/cli.mjs calibrate --provider aiping --mode gentle 校准口径后向我汇报。</pre>
+          <button id="copy-prompt" class="btn btn-primary" type="button" data-i18n="prompt.copy">复制指令</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="ecosystem">
+      <div class="container">
+        <div class="section-head">
+          <span class="kicker">ASC 2.0 ECOSYSTEM // CROSS-LINKS</span>
+          <h2 data-i18n="eco.title">与 ASC 2.0 核心及关联开源仓库互链</h2>
+        </div>
+        <div class="eco-grid">
+          <article class="eco-card">
+            <div class="card-meta">CORE PROTOCOL</div>
+            <h3><a href="https://github.com/yuxuan6426/eve-of-rsi" target="_blank" rel="noopener">生生 · Eve of RSI (ASC 2.0)</a></h3>
+            <p data-i18n="eco.asc">ASC 2.0 自生长技能细胞协议核心母版、事件驱动壳层 Hook 与全图契约门禁。</p>
+            <div class="eco-links">
+              <a href="https://yuxuan6426.github.io/eve-of-rsi/" target="_blank" rel="noopener" data-i18n="eco.pages">产品页</a>
+              <a href="https://github.com/yuxuan6426/eve-of-rsi/tree/workspace-showcase" target="_blank" rel="noopener" data-i18n="eco.showcase">最佳实践工作区</a>
+            </div>
+          </article>
+
+          <article class="eco-card">
+            <div class="card-meta">CONTRACT CONSUMER</div>
+            <h3><a href="https://github.com/yuxuan6426/eve-of-rsi/tree/workspace-showcase/showcase-suites/exam-review-forge" target="_blank" rel="noopener">Exam Review Forge</a></h3>
+            <p data-i18n="eco.exam">多源课程资料 OCR、高推理复审与排版引擎，已按白名单可选消费 compute-fleet 公开契约。</p>
+            <div class="eco-links">
+              <a href="https://github.com/yuxuan6426/eve-of-rsi/tree/workspace-showcase/showcase-suites/compute-fleet" target="_blank" rel="noopener" data-i18n="eco.showcaseCell">工作区示范细胞</a>
+            </div>
+          </article>
+
+          <article class="eco-card">
+            <div class="card-meta">SIBLING CELLS</div>
+            <h3><a href="https://github.com/yuxuan6426/no-negative-echo" target="_blank" rel="noopener">No Negative Echo</a></h3>
+            <p data-i18n="eco.nne">聚焦交付结果的工程写作与零噪声表面净化技能细胞。</p>
+            <div class="eco-links">
+              <a href="https://yuxuan6426.github.io/no-negative-echo/" target="_blank" rel="noopener" data-i18n="eco.pages">产品页</a>
+              <a href="https://github.com/yuxuan6426/asc-bot-forge" target="_blank" rel="noopener">ASC Bot Forge</a>
+              <a href="https://letters.yuxuan.wiki" target="_blank" rel="noopener">Agent Letters</a>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span data-i18n="footer.note">Compute Fleet · Apache-2.0 · Zero-CDN Pure-Vector Blueprint · Part of Eve of RSI (ASC 2.0)</span>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 900" width="1080" height="900" role="img" aria-label="Compute Fleet System Architecture (light)">
+  <defs>
+    <pattern id="swiss-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#F1F5F9" stroke-width="0.9"/>
+    </pattern>
+    <marker id="arr-ink" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0.5 1.5 L 9.2 5 L 0.5 8.5 z" fill="#0F172A"/>
+    </marker>
+    <marker id="arr-sig" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0.5 1.5 L 9.2 5 L 0.5 8.5 z" fill="#C2410C"/>
+    </marker>
+  </defs>
+  <style>
+    .sans { font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif; }
+    .mono { font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace; }
+  </style>
+
+  <!-- Drafting board -->
+  <rect x="0" y="0" width="1080" height="900" fill="#FFFFFF"/>
+  <rect x="16" y="16" width="1048" height="868" fill="url(#swiss-grid)" stroke="#0F172A" stroke-width="1.6"/>
+
+  <!-- Header Block -->
+  <text x="48" y="50" class="mono" font-size="11" font-weight="700" fill="#C2410C">FIG. 01 // COMPUTE FLEET ARCHITECTURE</text>
+  <text x="1032" y="50" text-anchor="end" class="mono" font-size="10.5" fill="#64748B">SPEC: ASC 2.0 · RUNTIME: NODE 24+ · ZERO DEPS</text>
+  <text x="48" y="84" class="sans" font-size="25" font-weight="800" fill="#0F172A">Multi-Provider Multi-Key Calibrated Batch Scheduler</text>
+  <text x="48" y="110" class="sans" font-size="13" fill="#334155">Isolated Onboarding · Live Calibration · Adaptive Isolation · Non-HOL Batch Engine</text>
+  <line x1="16" y1="128" x2="1064" y2="128" stroke="#E2E8F0" stroke-width="1.2"/>
+
+  <!-- LAYER 01 (x: 56..988, w=932, y: 148..286) -->
+  <rect x="56" y="148" width="932" height="138" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3"/>
+  <rect x="56" y="148" width="356" height="24" fill="#0F172A"/>
+  <text x="70" y="164" class="mono" font-size="10.5" font-weight="700" fill="#FFFFFF">01 // ISOLATED PROVIDER &amp; CALIBRATION</text>
+
+  <rect x="76" y="186" width="436" height="82" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.3"/>
+  <text x="94" y="210" class="sans" font-size="14" font-weight="700" fill="#1E3A5F">Built-in Adapters (domain/providers/)</text>
+  <text x="94" y="233" class="sans" font-size="12.5" fill="#334155">• Ships with aiping + generic openai-compat</text>
+  <text x="94" y="253" class="sans" font-size="12.5" fill="#334155">• Isolated provider.json, adapter.mjs &amp; okf.md</text>
+
+  <rect x="532" y="186" width="436" height="82" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.3"/>
+  <text x="550" y="210" class="sans" font-size="14" font-weight="700" fill="#0F172A">User Workspace (data/providers/)</text>
+  <text x="550" y="233" class="sans" font-size="12.5" fill="#334155">• Onboard via .env / OS env + docs URL</text>
+  <text x="550" y="253" class="sans" font-size="12.5" fill="#334155">• calibrate probes latency &amp; saves real limits</text>
+
+  <!-- LAYER 02 (y: 322..460) -->
+  <rect x="56" y="322" width="932" height="138" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3"/>
+  <rect x="56" y="322" width="356" height="24" fill="#1E3A5F"/>
+  <text x="70" y="338" class="mono" font-size="10.5" font-weight="700" fill="#FFFFFF">02 // ADAPTIVE SLOT ISOLATION LAYER</text>
+
+  <rect x="76" y="360" width="436" height="82" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.3"/>
+  <text x="94" y="384" class="sans" font-size="14" font-weight="700" fill="#1E3A5F">Distinct Proxies (distinct-proxies)</text>
+  <text x="94" y="407" class="sans" font-size="12.5" fill="#334155">• Per-slot CONNECT tunnel; blocks dup proxies</text>
+  <text x="94" y="427" class="sans" font-size="12.5" fill="#334155">• Dedicated Agents + 8 unique client profiles</text>
+
+  <rect x="532" y="360" width="436" height="82" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.3"/>
+  <text x="550" y="384" class="sans" font-size="14" font-weight="700" fill="#0F172A">Soft Isolation (shared-soft-isolated)</text>
+  <text x="550" y="407" class="sans" font-size="12.5" fill="#334155">• Caps sibling cap to 1 + 900-2400ms stagger</text>
+  <text x="550" y="427" class="sans" font-size="12.5" fill="#334155">• Fresh sockets + path scrub; cross-API parallel</text>
+
+  <!-- LAYER 03 HERO CORE (y: 496..654) -->
+  <rect x="56" y="496" width="932" height="158" fill="#FFF7ED" stroke="#C2410C" stroke-width="2.2"/>
+  <g stroke="#C2410C" stroke-width="2.6" fill="none">
+    <path d="M 48 514 L 48 488 L 74 488"/>
+    <path d="M 970 488 L 996 488 L 996 514"/>
+    <path d="M 48 636 L 48 662 L 74 662"/>
+    <path d="M 970 662 L 996 662 L 996 636"/>
+  </g>
+  <rect x="56" y="496" width="380" height="24" fill="#C2410C"/>
+  <text x="70" y="512" class="mono" font-size="10.5" font-weight="700" fill="#FFFFFF">03 // NON-HOL BATCH &amp; RESILIENCE CORE</text>
+
+  <rect x="76" y="536" width="284" height="98" fill="#FFFFFF" stroke="#FDBA74" stroke-width="1.4"/>
+  <text x="92" y="562" class="sans" font-size="14" font-weight="700" fill="#C2410C">Cross-API Queue Scan</text>
+  <text x="92" y="588" class="sans" font-size="12" fill="#334155">• First ready slot runs; zero HOL</text>
+  <text x="92" y="612" class="sans" font-size="12" fill="#334155">• maxTokens: auto full output</text>
+
+  <rect x="380" y="536" width="284" height="98" fill="#FFFFFF" stroke="#FDBA74" stroke-width="1.4"/>
+  <text x="396" y="562" class="sans" font-size="14" font-weight="700" fill="#C2410C">AIMD &amp; 402 Failover</text>
+  <text x="396" y="588" class="sans" font-size="12" fill="#334155">• Halves cap on 429; +1 recovery</text>
+  <text x="396" y="612" class="sans" font-size="12" fill="#334155">• Drops 402 slots cleanly</text>
+
+  <rect x="684" y="536" width="284" height="98" fill="#FFFFFF" stroke="#FDBA74" stroke-width="1.4"/>
+  <text x="700" y="562" class="sans" font-size="14" font-weight="700" fill="#C2410C">Multimodal &amp; JSON</text>
+  <text x="700" y="588" class="sans" font-size="12" fill="#334155">• Text / JSON / Vision / Fanout</text>
+  <text x="700" y="612" class="sans" font-size="12" fill="#334155">• 240s timeout + Base64 vision</text>
+
+  <!-- LAYER 04 (y: 690..842) -->
+  <rect x="56" y="690" width="932" height="152" fill="#F8FAFC" stroke="#0F172A" stroke-width="1.5"/>
+  <rect x="56" y="690" width="380" height="24" fill="#0F172A"/>
+  <text x="70" y="706" class="mono" font-size="10.5" font-weight="700" fill="#FFFFFF">04 // ATOMIC CHECKPOINTS &amp; ASC CONTRACTS</text>
+
+  <rect x="76" y="730" width="436" height="92" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.3"/>
+  <text x="94" y="756" class="sans" font-size="14" font-weight="700" fill="#0F172A">Resumable JSONL &amp; Telemetry</text>
+  <text x="94" y="781" class="sans" font-size="12.5" fill="#334155">• Per-item fsync results.jsonl; zero-dup resume</text>
+  <text x="94" y="803" class="sans" font-size="12.5" fill="#334155">• RPM / tok/s / p50 / p95 + balance delta retry</text>
+
+  <rect x="532" y="730" width="436" height="92" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.3"/>
+  <text x="550" y="756" class="sans" font-size="14" font-weight="700" fill="#1E3A5F">Versioned Cross-Suite Contracts</text>
+  <text x="550" y="781" class="sans" font-size="12.5" fill="#334155">• Exports fleet-probe@1, batch@1 &amp; onboard@1</text>
+  <text x="550" y="803" class="sans" font-size="12.5" fill="#334155">• Consumed optionally by exam-review-forge</text>
+
+  <!-- TOP Z-ORDER: Vertical inter-layer arrows & Right-corridor OKF Reflow Loop -->
+  <path d="M 522 286 L 522 318" fill="none" stroke="#0F172A" stroke-width="1.8" marker-end="url(#arr-ink)"/>
+  <path d="M 522 460 L 522 492" fill="none" stroke="#0F172A" stroke-width="1.8" marker-end="url(#arr-ink)"/>
+  <path d="M 522 654 L 522 686" fill="none" stroke="#0F172A" stroke-width="1.8" marker-end="url(#arr-ink)"/>
+
+  <!-- Right Corridor Loop cleanly in x=1022 corridor (outside x=988 layer border & x=996 bracket) -->
+  <path d="M 988 766 L 1022 766 L 1022 222 L 992 222" fill="none" stroke="#C2410C" stroke-width="2" stroke-linejoin="miter" marker-end="url(#arr-sig)"/>
+  <text x="1042" y="494" text-anchor="middle" transform="rotate(-90 1042 494)" class="mono" font-size="10.5" font-weight="700" fill="#C2410C">OKF &amp; CALIBRATION REFLOW</text>
+</svg>

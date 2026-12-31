@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 900" width="1080" height="900" role="img" aria-label="Compute Fleet 系统架构图 (dark)">
+  <defs>
+    <pattern id="swiss-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#162033" stroke-width="0.9"/>
+    </pattern>
+    <marker id="arr-ink" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0.5 1.5 L 9.2 5 L 0.5 8.5 z" fill="#F8FAFC"/>
+    </marker>
+    <marker id="arr-sig" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0.5 1.5 L 9.2 5 L 0.5 8.5 z" fill="#F97316"/>
+    </marker>
+  </defs>
+  <style>
+    .sans { font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif; }
+    .mono { font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace; }
+  </style>
+
+  <!-- Drafting board -->
+  <rect x="0" y="0" width="1080" height="900" fill="#0B1120"/>
+  <rect x="16" y="16" width="1048" height="868" fill="url(#swiss-grid)" stroke="#F8FAFC" stroke-width="1.6"/>
+
+  <!-- Header Block -->
+  <text x="48" y="50" class="mono" font-size="11" font-weight="700" fill="#F97316">FIG. 01 // COMPUTE FLEET ARCHITECTURE</text>
+  <text x="1032" y="50" text-anchor="end" class="mono" font-size="10.5" fill="#94A3B8">SPEC: ASC 2.0 · RUNTIME: NODE 24+ · ZERO DEPS</text>
+  <text x="48" y="84" class="sans" font-size="25" font-weight="800" fill="#F8FAFC">多平台多 Key 慢并发算力调度与校准闭环</text>
+  <text x="48" y="110" class="sans" font-size="13" fill="#CBD5E1">隔离接入 · 实测校准满输出 · 自适应防关联 · 非队头阻塞批处理 · ASC 2.0 契约</text>
+  <line x1="16" y1="128" x2="1064" y2="128" stroke="#1E293B" stroke-width="1.2"/>
+
+  <!-- LAYER 01 (x: 56..988, w=932, y: 148..286) -->
+  <rect x="56" y="148" width="932" height="138" fill="#0F1B2E" stroke="#334155" stroke-width="1.3"/>
+  <rect x="56" y="148" width="356" height="24" fill="#F8FAFC"/>
+  <text x="70" y="164" class="mono" font-size="10.5" font-weight="700" fill="#0B1120">01 // 平台隔离与入驻校准层</text>
+
+  <rect x="76" y="186" width="436" height="82" fill="#0F172A" stroke="#38BDF8" stroke-width="1.3"/>
+  <text x="94" y="210" class="sans" font-size="14" font-weight="700" fill="#38BDF8">内置参考平台 (domain/providers/)</text>
+  <text x="94" y="233" class="sans" font-size="12.5" fill="#CBD5E1">• 首发内置 aiping 与通用 openai-compat</text>
+  <text x="94" y="253" class="sans" font-size="12.5" fill="#CBD5E1">• 每平台独立 provider.json / adapter.mjs / okf.md</text>
+
+  <rect x="532" y="186" width="436" height="82" fill="#0F172A" stroke="#F8FAFC" stroke-width="1.3"/>
+  <text x="550" y="210" class="sans" font-size="14" font-weight="700" fill="#F8FAFC">用户隔离接入区 (data/providers/)</text>
+  <text x="550" y="233" class="sans" font-size="12.5" fill="#CBD5E1">• env 文件或系统变量 + 开发文档链接一键 onboard</text>
+  <text x="550" y="253" class="sans" font-size="12.5" fill="#CBD5E1">• calibrate 实测延迟、输出阶梯与并发并回写口径</text>
+
+  <!-- LAYER 02 (y: 322..460) -->
+  <rect x="56" y="322" width="932" height="138" fill="#0F1B2E" stroke="#334155" stroke-width="1.3"/>
+  <rect x="56" y="322" width="356" height="24" fill="#38BDF8"/>
+  <text x="70" y="338" class="mono" font-size="10.5" font-weight="700" fill="#0B1120">02 // 自适应防关联与槽位隔离层</text>
+
+  <rect x="76" y="360" width="436" height="82" fill="#0F172A" stroke="#38BDF8" stroke-width="1.3"/>
+  <text x="94" y="384" class="sans" font-size="14" font-weight="700" fill="#38BDF8">独立代理隧道 (distinct-proxies)</text>
+  <text x="94" y="407" class="sans" font-size="12.5" fill="#CBD5E1">• 每槽位专属 HTTP CONNECT 隧道，拦截重复代理</text>
+  <text x="94" y="427" class="sans" font-size="12.5" fill="#CBD5E1">• 独立连接池 + 8 套常规客户端请求头互斥分配</text>
+
+  <rect x="532" y="360" width="436" height="82" fill="#0F172A" stroke="#F8FAFC" stroke-width="1.3"/>
+  <text x="550" y="384" class="sans" font-size="14" font-weight="700" fill="#F8FAFC">增强软隔离 (shared-soft-isolated)</text>
+  <text x="550" y="407" class="sans" font-size="12.5" fill="#CBD5E1">• 同平台单槽并发压至 1，900-2400ms 随机错峰</text>
+  <text x="550" y="427" class="sans" font-size="12.5" fill="#CBD5E1">• 短连接不复用 + &lt;LOCAL_HOME&gt; 脱敏；跨平台并行</text>
+
+  <!-- LAYER 03 HERO CORE (y: 496..654) -->
+  <rect x="56" y="496" width="932" height="158" fill="#2A1508" stroke="#F97316" stroke-width="2.2"/>
+  <g stroke="#F97316" stroke-width="2.6" fill="none">
+    <path d="M 48 514 L 48 488 L 74 488"/>
+    <path d="M 970 488 L 996 488 L 996 514"/>
+    <path d="M 48 636 L 48 662 L 74 662"/>
+    <path d="M 970 662 L 996 662 L 996 636"/>
+  </g>
+  <rect x="56" y="496" width="380" height="24" fill="#F97316"/>
+  <text x="70" y="512" class="mono" font-size="10.5" font-weight="700" fill="#0B1120">03 // 非队头阻塞批处理与容错核心</text>
+
+  <rect x="76" y="536" width="284" height="98" fill="#0F172A" stroke="#9A3412" stroke-width="1.4"/>
+  <text x="92" y="562" class="sans" font-size="14" font-weight="700" fill="#F97316">跨平台队列扫描</text>
+  <text x="92" y="588" class="sans" font-size="12" fill="#CBD5E1">• 按就绪槽位派发，慢不阻快</text>
+  <text x="92" y="612" class="sans" font-size="12" fill="#CBD5E1">• maxTokens: auto 满额输出</text>
+
+  <rect x="380" y="536" width="284" height="98" fill="#0F172A" stroke="#9A3412" stroke-width="1.4"/>
+  <text x="396" y="562" class="sans" font-size="14" font-weight="700" fill="#F97316">AIMD 与故障转移</text>
+  <text x="396" y="588" class="sans" font-size="12" fill="#CBD5E1">• 429 折半降速，4 连胜恢复</text>
+  <text x="396" y="612" class="sans" font-size="12" fill="#CBD5E1">• 402 自动摘除，切健康槽位</text>
+
+  <rect x="684" y="536" width="284" height="98" fill="#0F172A" stroke="#9A3412" stroke-width="1.4"/>
+  <text x="700" y="562" class="sans" font-size="14" font-weight="700" fill="#F97316">多模态与 JSON 配方</text>
+  <text x="700" y="588" class="sans" font-size="12" fill="#CBD5E1">• 文本 / JSON / 识图 / 扇出</text>
+  <text x="700" y="612" class="sans" font-size="12" fill="#CBD5E1">• 240s 长推理超时 + Base64</text>
+
+  <!-- LAYER 04 (y: 690..842) -->
+  <rect x="56" y="690" width="932" height="152" fill="#0F1B2E" stroke="#F8FAFC" stroke-width="1.5"/>
+  <rect x="56" y="690" width="380" height="24" fill="#F8FAFC"/>
+  <text x="70" y="706" class="mono" font-size="10.5" font-weight="700" fill="#0B1120">04 // 原子检查点与 ASC 2.0 生态契约</text>
+
+  <rect x="76" y="730" width="436" height="92" fill="#0F172A" stroke="#F8FAFC" stroke-width="1.3"/>
+  <text x="94" y="756" class="sans" font-size="14" font-weight="700" fill="#F8FAFC">JSONL 断点续跑与遥测</text>
+  <text x="94" y="781" class="sans" font-size="12.5" fill="#CBD5E1">• results.jsonl 逐条 fsync，resume 零重复消耗</text>
+  <text x="94" y="803" class="sans" font-size="12.5" fill="#CBD5E1">• 统计 RPM / tok/s / p50 / p95 与换新连接余额差</text>
+
+  <rect x="532" y="730" width="436" height="92" fill="#0F172A" stroke="#38BDF8" stroke-width="1.3"/>
+  <text x="550" y="756" class="sans" font-size="14" font-weight="700" fill="#38BDF8">跨套件版本化契约互链</text>
+  <text x="550" y="781" class="sans" font-size="12.5" fill="#CBD5E1">• 导出 fleet-probe@1 / fleet-batch@1 / onboard@1</text>
+  <text x="550" y="803" class="sans" font-size="12.5" fill="#CBD5E1">• 被 exam-review-forge 等细胞按白名单可选消费</text>
+
+  <!-- TOP Z-ORDER: Vertical inter-layer arrows & Right-corridor OKF Reflow Loop -->
+  <path d="M 522 286 L 522 318" fill="none" stroke="#F8FAFC" stroke-width="1.8" marker-end="url(#arr-ink)"/>
+  <path d="M 522 460 L 522 492" fill="none" stroke="#F8FAFC" stroke-width="1.8" marker-end="url(#arr-ink)"/>
+  <path d="M 522 654 L 522 686" fill="none" stroke="#F8FAFC" stroke-width="1.8" marker-end="url(#arr-ink)"/>
+
+  <!-- Right Corridor Loop cleanly in x=1022 corridor (outside x=988 layer border & x=996 bracket) -->
+  <path d="M 988 766 L 1022 766 L 1022 222 L 992 222" fill="none" stroke="#F97316" stroke-width="2" stroke-linejoin="miter" marker-end="url(#arr-sig)"/>
+  <text x="1042" y="494" text-anchor="middle" transform="rotate(-90 1042 494)" class="mono" font-size="10.5" font-weight="700" fill="#F97316">OKF 经验与校准口径回流</text>
+</svg>
