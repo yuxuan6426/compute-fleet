@@ -12,10 +12,11 @@ import {
 } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { redactSecrets } from './env.mjs';
+import { buildEgressCleanupSuggestion } from './clash-egress.mjs';
 import { buildProfileHeaders, randomBetween, sanitizeMessagesPaths } from './headers.mjs';
 import { planFleetIsolation } from './isolation.mjs';
 import { AimdSlotController, assertAllowedModel, PolicyViolationError, resolvePolicy } from './policy.mjs';
-import { probeSlotBalance } from './probe.mjs';
+import { isLocalhostBaseUrl, probeSlotBalance, probeSlotEgressIp } from './probe.mjs';
 import { loadProvider, resolveProviderSlots } from './providers.mjs';
 import { createSlotTransport, redactProxyUrl } from './proxy.mjs';
 import { expandManifestItems } from './recipes.mjs';
@@ -212,6 +213,8 @@ export async function runFleetBatch({
   maxSpend = null,
   timeoutMs,
   maxRetries = 3,
+  verifyEgressIp = 'auto',
+  egressCheckUrl = null,
   envFile,
   envVars,
   proxyUrls,
@@ -344,6 +347,9 @@ function sanitizeManifestForPersistence(manifest) {
     manifest: sanitizeManifestForPersistence(manifest),
     baseDir: resolve(baseDir),
     dataDir: dataDir ? resolve(dataDir) : null,
+    envFile: envFile || null,
+    envVars: Array.isArray(envVars) ? envVars : null,
+    proxyUrls: Array.isArray(proxyUrls) ? proxyUrls.map(redactProxyUrl) : null,
     trackBalance,
     isolationMode: isolation.isolationMode,
     perKeyConcurrency: perKeyConcurrency || manifest.perKeyConcurrency || policy.perKeyConcurrency,
@@ -401,6 +407,8 @@ function sanitizeManifestForPersistence(manifest) {
 
   const preBalances = {};
   const postBalances = {};
+  const runtimeWarnings = [...isolation.warnings];
+  let egressAudit = null;
 
   const startedAt = Date.now();
   let runPromptTokens = 0;
@@ -410,6 +418,106 @@ function sanitizeManifestForPersistence(manifest) {
   let stopReason = null;
 
   try {
+    // Preflight real egress IP guard for multi-slot parallel providers:
+    // prevents silent same-origin bursts (e.g. rule-mode CN DIRECT bypass or duplicate exit nodes)
+    const slotsToAudit = slotRuntime.filter(s => {
+      const pPlan = isolation.providerPlans[s.providerId];
+      if (!pPlan || pPlan.slotCount < 2 || pPlan.siblingSerialize) return false;
+      if (verifyEgressIp === false) return false;
+      if (verifyEgressIp === true) return true;
+      return !isLocalhostBaseUrl(s.baseUrl);
+    });
+
+    if (slotsToAudit.length >= 2) {
+      await Promise.all(slotsToAudit.map(async s => {
+        const probe = await probeSlotEgressIp(s, { fetchImpl: s.transport.fetchImpl, egressCheckUrl });
+        s.egressIp = probe.ip || null;
+      }));
+
+      const ipMap = new Map();
+      for (const s of slotsToAudit) {
+        if (!s.egressIp) continue;
+        const key = `${s.providerId}::${s.egressIp}`;
+        if (!ipMap.has(key)) ipMap.set(key, []);
+        ipMap.get(key).push(s.slotId);
+      }
+
+      const collisions = [];
+      const collidingProviders = new Set();
+      for (const [key, slotIds] of ipMap.entries()) {
+        if (slotIds.length >= 2) {
+          const [pid, ip] = key.split('::');
+          collisions.push({ providerId: pid, ip, slots: slotIds });
+          collidingProviders.add(pid);
+        }
+      }
+
+      if (collisions.length > 0) {
+        const desc = collisions.map(c => `${c.providerId}[${c.slots.join(',')}]->${c.ip}`).join('; ');
+        if (isolation.isolationMode === 'strict-proxy') {
+          throw new PolicyViolationError(
+            `Real egress IP collision detected under strict-proxy mode (${desc}). Bind dedicated non-colliding proxy nodes before parallel execution.`,
+            'DUPLICATE_REAL_EGRESS_IP'
+          );
+        }
+
+        for (const pid of collidingProviders) {
+          const pPlan = isolation.providerPlans[pid];
+          pPlan.egressMode = 'shared-soft-isolated';
+          pPlan.siblingSerialize = true;
+          pPlan.effectivePerKeyCap = 1;
+          pPlan.gapMinMs = Math.max(pPlan.gapMinMs, policy.sharedGapMinMs);
+          pPlan.gapMaxMs = Math.max(pPlan.gapMinMs, policy.sharedGapMaxMs);
+
+          const gate = providerGates.get(pid);
+          if (gate) {
+            gate.siblingSerialize = true;
+            gate.gapMinMs = pPlan.gapMinMs;
+            gate.gapMaxMs = pPlan.gapMaxMs;
+          }
+
+          for (const s of slotRuntime) {
+            if (s.providerId !== pid) continue;
+            s.transport.close();
+            s.transport = createSlotTransport({
+              proxyUrl: s.proxyUrl,
+              keepAlive: false,
+              maxSockets: 2,
+              fetchImplOverride
+            });
+            s.keepAlive = false;
+            s.egressMode = 'shared-soft-isolated';
+            s.siblingSerialize = true;
+            s.effectiveConcurrency = 1;
+            s.controller.maxConcurrency = 1;
+            s.controller.currentLimit = 1;
+          }
+        }
+
+        const rawCap = Object.values(isolation.providerPlans).reduce((sum, pPlan) => {
+          if (pPlan.siblingSerialize) return sum + 1;
+          return sum + slotRuntime
+            .filter(s => s.providerId === pPlan.providerId)
+            .reduce((acc, s) => acc + s.effectiveConcurrency, 0);
+        }, 0);
+        isolation.effectiveTotalConcurrency = Math.max(1, Math.min(
+          maxTotalConcurrency || manifest.maxTotalConcurrency || policy.maxTotalConcurrency,
+          rawCap
+        ));
+
+        runtimeWarnings.push(
+          `DUPLICATE_REAL_EGRESS_IP: Auto-downgraded colliding provider(s) (${desc}) to shared-soft-isolated (concurrency=1, serialized cross-slot dispatch, keepAlive=false) to prevent same-origin multi-key bursts.`
+        );
+      }
+
+      egressAudit = {
+        checked: true,
+        verified: collisions.length === 0,
+        downgraded: collisions.length > 0,
+        collisions
+      };
+    }
+
     if (trackBalance) {
       for (const s of slotRuntime) {
         preBalances[s.slotId] = await probeSlotBalance(s, providerBundles.get(s.providerId), {
@@ -499,6 +607,38 @@ function resolveEffectiveMaxTokens(item, manifest, providerManifest) {
   return null;
 }
 
+function parseSseChatCompletion(rawText, fallbackModel) {
+  let content = '';
+  let reasoning = '';
+  let model = fallbackModel;
+  let usage = {};
+  let parsedChunks = 0;
+
+  for (const rawLine of String(rawText || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith('data:')) continue;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === '[DONE]') continue;
+    try {
+      const chunk = JSON.parse(payload);
+      parsedChunks += 1;
+      if (chunk.model) model = chunk.model;
+      if (chunk.usage && typeof chunk.usage === 'object') usage = chunk.usage;
+      const choice = chunk.choices?.[0];
+      const delta = choice?.delta;
+      if (delta) {
+        if (typeof delta.content === 'string') content += delta.content;
+        if (typeof delta.reasoning_content === 'string') reasoning += delta.reasoning_content;
+      } else if (choice?.message) {
+        if (typeof choice.message.content === 'string') content += choice.message.content;
+      }
+    } catch {
+      // Skip malformed partial SSE frame
+    }
+  }
+  return { parsedChunks, content, reasoning, model, usage };
+}
+
       const modelChain = plan.modelChain;
       let lastError = null;
       let succeededRecord = null;
@@ -506,6 +646,7 @@ function resolveEffectiveMaxTokens(item, manifest, providerManifest) {
       const slotTimeoutMs = Number(
         timeoutMs ?? manifest.timeoutMs ?? pManifest?.calibratedLimits?.recommendedTimeoutMs ?? 240000
       );
+      const useStream = Boolean(plan.item.stream ?? manifest.stream ?? pManifest.capabilities?.preferStream);
 
       modelLoop:
       for (const model of modelChain) {
@@ -515,6 +656,7 @@ function resolveEffectiveMaxTokens(item, manifest, providerManifest) {
             model,
             messages,
             ...(effectiveMaxTokens !== null ? { max_tokens: effectiveMaxTokens } : {}),
+            ...(useStream ? { stream: true, ...(pManifest.capabilities?.streamIncludeUsage !== false ? { stream_options: { include_usage: true } } : {}) } : {}),
             temperature: plan.item.temperature ?? manifest.temperature ?? 0.3
           };
           if (plan.item.responseFormat || manifest.responseFormat) {
@@ -538,9 +680,38 @@ function resolveEffectiveMaxTokens(item, manifest, providerManifest) {
             const latencyMs = Date.now() - reqStart;
 
             if (res.ok) {
-              const json = JSON.parse(rawText);
-              const content = extractChatContent(json);
-              const usage = json.usage || {};
+              const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
+              const isSse = useStream || contentType.includes('text/event-stream') || rawText.trimStart().startsWith('data:');
+              let content = '';
+              let resolvedModel = model;
+              let usage = {};
+              if (isSse) {
+                const sse = parseSseChatCompletion(rawText, model);
+                if (sse.parsedChunks > 0) {
+                  content = sse.content;
+                  resolvedModel = sse.model;
+                  usage = sse.usage;
+                } else {
+                  const json = JSON.parse(rawText);
+                  content = extractChatContent(json);
+                  resolvedModel = json.model || model;
+                  usage = json.usage || {};
+                }
+              } else {
+                const json = JSON.parse(rawText);
+                content = extractChatContent(json);
+                resolvedModel = json.model || model;
+                usage = json.usage || {};
+              }
+              if (!String(content || '').trim()) {
+                lastError = `Empty assistant content (${isSse ? 'SSE stream truncated before content' : 'empty message.content'})`;
+                if (attempt < maxRetries) {
+                  await sleep(Math.min(1000 * attempt, 4000));
+                  continue;
+                }
+                break;
+              }
+
               const promptTokens = Number(usage.prompt_tokens) || 0;
               const completionTokens = Number(usage.completion_tokens) || 0;
               const totalTokens = Number(usage.total_tokens) || (promptTokens + completionTokens);
@@ -567,8 +738,9 @@ function resolveEffectiveMaxTokens(item, manifest, providerManifest) {
                 slotId: slot.slotId,
                 headerProfile: slot.headerProfile.id,
                 egressMode: slot.egressMode,
-                model: json.model || model,
+                model: resolvedModel,
                 requestedModel: model,
+                ...(useStream ? { streamed: true } : {}),
                 latencyMs,
                 usage: { prompt_tokens: promptTokens, completion_tokens: completionTokens, total_tokens: totalTokens },
                 content,
@@ -789,6 +961,26 @@ function resolveEffectiveMaxTokens(item, manifest, providerManifest) {
     }
   }
 
+  const cleanupSuggestions = [];
+  for (const [pid, bundle] of providerBundles.entries()) {
+    const pSlots = slotRuntime.filter(s => s.providerId === pid);
+    if (pSlots.length > 0 && pSlots.every(s => s.controller.exhausted)) {
+      const suggestion = buildEgressCleanupSuggestion({
+        providerId: pid,
+        providerManifest: bundle.manifest,
+        reason: 'ALL_SLOTS_EXHAUSTED',
+        slots: pSlots,
+        dataDir,
+        env,
+        allowWindowsRegistry
+      });
+      if (suggestion) {
+        cleanupSuggestions.push(suggestion);
+        runtimeWarnings.push(suggestion.promptUser);
+      }
+    }
+  }
+
   const summary = {
     jobName: manifest.jobName || 'batch-job',
     outDir: absOutDir,
@@ -815,7 +1007,9 @@ function resolveEffectiveMaxTokens(item, manifest, providerManifest) {
     isolationMode: isolation.isolationMode,
     effectiveTotalConcurrency: isolation.effectiveTotalConcurrency,
     providerPlans: isolation.providerPlans,
-    warnings: isolation.warnings,
+    warnings: runtimeWarnings,
+    ...(egressAudit ? { egressAudit } : {}),
+    ...(cleanupSuggestions.length > 0 ? { cleanupSuggestions } : {}),
     byModel,
     slots: slotRuntime.map(s => ({
       slotId: s.slotId,
@@ -823,6 +1017,7 @@ function resolveEffectiveMaxTokens(item, manifest, providerManifest) {
       apiKeyMasked: s.apiKeyMasked,
       egressMode: s.egressMode,
       proxyRedacted: s.proxyRedacted,
+      ...(s.egressIp ? { egressIp: s.egressIp } : {}),
       headerProfile: s.headerProfile.id,
       exhausted: s.controller.exhausted,
       finalAimdLimit: s.controller.currentLimit,

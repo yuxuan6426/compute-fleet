@@ -12,9 +12,10 @@
 2. **多平台多 Key 慢并发与自适应防关联隔离**：
    - **每槽位硬隔离**：每个 Key 槽位拥有独立的 HTTP/TLS 连接池（不共享 socket）、互斥的常规开发者客户端请求头轮廓（8 套标准客户端轮廓按槽位互斥分配）、随机错峰间隔与 Prompt 本机用户目录路径自动脱敏（替换为 `<LOCAL_HOME>`）；
    - **自适应双模策略（默认 `isolationMode: "auto"`）**：
-     - 具备独立代理基建时：按槽位绑定各自独立的 `proxyUrl`（零依赖 HTTP `CONNECT` + TLS 隧道），并强校验同平台多 Key 不得误绑同一代理；
-     - 无代理条件时：同平台多槽位自动降级为**增强软隔离**（单槽位并发压至 `1`、同平台槽位间串行错峰避免同 IP 齐发、关闭同平台长连接复用、加权随机挑选槽位），而不同平台之间仍保持并行推进；
-     - 也可通过 `rules.json` 或 `--isolation-mode strict-proxy` 切换为多 Key 强代理隔离模式。
+     - 具备独立出口基建时：支持「全代理互异（`distinct-proxies`）」与「至多 1 直连 + 其余代理端口互异（`mixed-direct-and-proxies`）」并行（零依赖 HTTP `CONNECT` + TLS 隧道），启动前自动校验同平台各槽位真实出口 IP 互异；
+     - 无代理条件或启动前实测出口撞 IP 时：同平台多槽位自动降级为**增强软隔离**（单槽位并发压至 `1`、同平台槽位间串行错峰避免同 IP 齐发、关闭同平台长连接复用、加权随机挑选槽位），而不同平台之间仍保持并行推进；
+     - 也可通过 `rules.json` 或 `--isolation-mode strict-proxy` 切换为多 Key 强代理隔离模式（撞 IP 直接在发包前拦截）。
+   - **临时出口「能建能拆」与耗尽主动提醒（`ensure-egress` / `teardown-egress`）**：新增同平台第 2、3… 把 Key 时，运行 `ensure-egress --provider <id> --persist-env` 无界面自动分配绑定独立海外节点的本地端口并持久化 `<KEY_VAR>_PROXY`；当该批次算力全部消耗完毕或无新增 Key 时，引擎与探针自动输出 `cleanupSuggestions` 提醒询问用户，获批后运行 `teardown-egress --provider <id>` 一键精准拆除该平台的监听端口与 `*_PROXY` 变量（保留默认 `7897` 与 `TUN`）。
 3. **高吞吐批处理与断点续跑**：
    - 支持单平台单 Key、单平台多 Key、跨平台多 Key 混合编队（`fleet`）；
    - 内置单槽位 **429 AIMD 自适应降速与恢复**、**402/配额耗尽自动摘除与故障转移**、多模型分片/扇出、文本/严格 JSON/多模态本地识图，以及 `fsync` 原子落盘的 JSONL 断点续跑（`resume` 零重复消耗）。
@@ -38,8 +39,15 @@ node <suite>/domain/cli.mjs onboard \
 node <suite>/domain/cli.mjs calibrate --provider aiping --mode gentle
 node <suite>/domain/cli.mjs calibrate --provider aiping --mode stress --max-stress-concurrency 8
 
-# 3. 零消耗探针：核对余额、在线模型清单与槽位隔离状态（默认探测 aiping）
+# 3. 零消耗探针：核对余额、在线模型清单、真实出口 IP 去重与槽位隔离状态
 node <suite>/domain/cli.mjs probe --provider aiping --models
+
+# 3b. 新增多 Key 后一键自动分配 Clash Verge 独立固定节点端口并持久化 <KEY_VAR>_PROXY（无损热重载）
+node <suite>/domain/cli.mjs ensure-egress --provider my-cloud --persist-env
+
+# 3c. 该平台限时算力全部耗尽或长期不再复用时，预演并精准拆除临时监听端口与 *_PROXY 环境变量
+node <suite>/domain/cli.mjs teardown-egress --provider my-cloud --dry-run
+node <suite>/domain/cli.mjs teardown-egress --provider my-cloud
 
 # 4. 查看内置高频配方并派生项目任务目录
 node <suite>/domain/cli.mjs recipes

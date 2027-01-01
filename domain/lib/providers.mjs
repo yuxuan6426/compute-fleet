@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { loadEnvFile, maskKey, resolveSecret } from './env.mjs';
+import { listWindowsUserEnvNames, loadEnvFile, maskKey, resolveSecret } from './env.mjs';
 import { PolicyViolationError } from './policy.mjs';
 
 export const BUILTIN_PROVIDERS_DIR = resolve(import.meta.dirname, '../providers');
@@ -165,13 +165,21 @@ export function resolveProviderSlots(providerManifest, {
     const baseVar = providerManifest.defaultEnvVar;
     const discovered = [];
     if (baseVar) {
-      const numberedRe = new RegExp(`^${baseVar}_(\\d+)$`);
-      const allKeys = new Set([...Object.keys(envFileVars), ...Object.keys(env || {})]);
-      const numbered = [...allKeys]
-        .map(k => ({ key: k, m: k.match(numberedRe) }))
-        .filter(x => x.m)
-        .sort((a, b) => Number(a.m[1]) - Number(b.m[1]))
-        .map(x => x.key);
+      const suffixRe = new RegExp(`^${baseVar}_([A-Za-z0-9][A-Za-z0-9_]*)$`);
+      const auxSuffixRe = /(?:^|_)(?:PROXY|URL|BASE_URL|ENDPOINT|MODEL|MODELS|WEIGHT|CONCURRENCY)$/i;
+      const winNames = allowWindowsRegistry ? listWindowsUserEnvNames() : [];
+      const allKeys = new Set([...Object.keys(envFileVars), ...Object.keys(env || {}), ...winNames]);
+      const tagged = [...allKeys]
+        .map(k => ({ key: k, m: k.match(suffixRe) }))
+        .filter(x => x.m && !auxSuffixRe.test(x.m[1]))
+        .sort((a, b) => {
+          const aNum = /^\d+$/.test(a.m[1]);
+          const bNum = /^\d+$/.test(b.m[1]);
+          if (aNum && bNum) return Number(a.m[1]) - Number(b.m[1]);
+          if (aNum !== bNum) return aNum ? -1 : 1;
+          return a.m[1].localeCompare(b.m[1]);
+        })
+        .map(x => ({ key: x.key, tag: x.m[1] }));
 
       const candidateVars = [];
       const primary = resolveSecret({
@@ -181,16 +189,17 @@ export function resolveProviderSlots(providerManifest, {
         allowWindowsRegistry,
         readWinEnv
       });
-      if (primary.value || numbered.length === 0) candidateVars.push(baseVar);
-      for (const k of numbered) {
-        if (!candidateVars.includes(k)) candidateVars.push(k);
+      if (primary.value || tagged.length === 0) candidateVars.push({ key: baseVar, tag: 'default' });
+      for (const entry of tagged) {
+        if (!candidateVars.some(c => c.key === entry.key)) candidateVars.push(entry);
       }
-      candidateVars.forEach((k, idx) => discovered.push({
+      candidateVars.forEach((entry, idx) => discovered.push({
         slotId: `${providerManifest.id}-slot-${idx + 1}`,
-        label: k,
-        envVar: k,
+        label: entry.key,
+        sourceTag: entry.tag,
+        envVar: entry.key,
         envFile: effectiveEnvFile,
-        proxyEnvVar: `${k}_PROXY`,
+        proxyEnvVar: `${entry.key}_PROXY`,
         proxyUrl: Array.isArray(proxyUrls) ? (proxyUrls[idx] || null) : null,
         weight: 1
       }));
@@ -236,6 +245,7 @@ export function resolveProviderSlots(providerManifest, {
     resolved.push({
       slotId: desc.slotId,
       label: desc.label,
+      sourceTag: desc.sourceTag || desc.label,
       providerId: providerManifest.id,
       baseUrl: String(providerManifest.baseUrl || '').replace(/\/$/, ''),
       apiKey,

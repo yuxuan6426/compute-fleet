@@ -8,7 +8,21 @@ import { probeSlotBalance, probeSlotModels } from './probe.mjs';
 import { loadProvider, resolveProviderSlots } from './providers.mjs';
 import { createSlotTransport } from './proxy.mjs';
 
-const DEFAULT_OUTPUT_LADDER = [null, 32768, 16384, 8192, 4096];
+const DEFAULT_OUTPUT_LADDER = [null, 131072, 65536, 32768, 16384, 8192];
+export const FRONTIER_CONTEXT_LADDER_K = Object.freeze([128, 256, 512, 1024]);
+
+function extractContextLimitFromError(text) {
+  const s = String(text || '');
+  const m = s.match(/(?:input\s+token\s+limit|maximum\s+context\s+length|max_model_len|context\s+length(?:\s+is)?)\D{0,12}(\d{5,8})/i);
+  return m ? Number(m[1]) : null;
+}
+
+function buildApproxTokenPayload(targetK) {
+  // ~13 tokens per repeat of this 10-word ASCII unit on modern BPE tokenizers (calibrated against 1M probes)
+  const unit = 'alpha beta gamma delta epsilon zeta eta theta iota kappa ';
+  const reps = Math.max(100, Math.round((targetK * 1000) / 13));
+  return `${unit.repeat(reps)}\nReply with one word: OK.`;
+}
 
 async function postChatProbe(url, headers, body, { fetchImpl, timeoutMs = 45000 } = {}) {
   const controller = new AbortController();
@@ -50,6 +64,9 @@ function upsertCalibrationInOkf(okfPath, summary) {
     '',
     `- **校准时间**：\`${summary.verifiedAt}\`（模式：\`${summary.mode}\`）`,
     `- **探针模型**：\`${summary.model || 'n/a'}\``,
+    ...(summary.inputContextLimitTokens || summary.verifiedMaxInputTokens
+      ? [`- **实测输入上下文窗口**：通过最高 \`${summary.verifiedMaxInputTokens ?? 'n/a'}\` tokens${summary.inputContextLimitTokens ? `，接口硬上限 \`${summary.inputContextLimitTokens}\` tokens` : ''}（探针阶梯：128K → 256K → 512K → 1M）`]
+      : []),
     `- **默认输出上限策略**：${summary.maxOutputTokens === null ? '支持省略 `max_tokens`（释放模型原生完整输出上限）' : `最大可接受 \`max_tokens = ${summary.maxOutputTokens}\``}`,
     `- **实测推荐超时**：\`${summary.recommendedTimeoutMs}ms\`（短探针延迟 \`${summary.chatLatencyMs ?? 'n/a'}ms\`）`,
     `- **安全并发建议**：单 Key \`${summary.safeConcurrency}\`${summary.stressResult ? `（阶梯压测最高无 429 并发：\`${summary.stressResult.maxCleanConcurrency}\`，首遇限流：\`${summary.stressResult.firstRateLimitAt ?? '未触发'}\`）` : '（温和校准未做压测，可传 `--mode stress` 探顶）'}`,
@@ -76,7 +93,9 @@ export async function calibrateProvider({
   providerId,
   mode = 'gentle',
   model = null,
-  maxStressConcurrency = 8,
+  probeContext = false,
+  contextLadderK = FRONTIER_CONTEXT_LADDER_K,
+  maxStressConcurrency = 16,
   docMaxConcurrency = null,
   docTimeoutMs = null,
   docMaxOutputTokens = null,
@@ -196,11 +215,76 @@ export async function calibrateProvider({
     );
     const structuredJsonSupported = Boolean(jsonRes.ok);
 
-    // 3. Optional step-up concurrency probe (--mode stress): 2 -> 4 -> 8, stop immediately at first HTTP 429
+    // 3. Frontier context-window ladder (128K -> 256K -> 512K -> 1M, skipping outdated <128K baselines)
+    let contextResult = null;
+    if (probeContext) {
+      const steps = [];
+      let maxVerifiedInputTokens = 0;
+      let reportedHardLimit = null;
+      const ladder = Array.isArray(contextLadderK) && contextLadderK.length > 0
+        ? contextLadderK
+        : FRONTIER_CONTEXT_LADDER_K;
+      for (const targetK of ladder) {
+        const res = await postChatProbe(
+          chatUrl,
+          headers,
+          buildBody({
+            messages: [{ role: 'user', content: buildApproxTokenPayload(targetK) }],
+            max_tokens: 16
+          }),
+          { fetchImpl: transport.fetchImpl, timeoutMs: 90000 }
+        );
+        const promptTokens = Number(res.json?.usage?.prompt_tokens) || null;
+        const parsedLimit = res.ok ? null : extractContextLimitFromError(res.text);
+        steps.push({
+          targetK,
+          ok: res.ok,
+          status: res.status,
+          latencyMs: res.latencyMs,
+          promptTokens,
+          ...(parsedLimit ? { reportedHardLimit: parsedLimit } : {})
+        });
+        if (res.ok) {
+          maxVerifiedInputTokens = Math.max(maxVerifiedInputTokens, promptTokens || targetK * 1000);
+        } else {
+          if (parsedLimit) reportedHardLimit = parsedLimit;
+          break;
+        }
+      }
+      // If 1M passed, probe one overshoot step (~1.12M) to capture the exact server hard ceiling error
+      if (steps.length > 0 && steps[steps.length - 1].ok && steps[steps.length - 1].targetK >= 1024 && !reportedHardLimit) {
+        const over = await postChatProbe(
+          chatUrl,
+          headers,
+          buildBody({
+            messages: [{ role: 'user', content: buildApproxTokenPayload(1120) }],
+            max_tokens: 8
+          }),
+          { fetchImpl: transport.fetchImpl, timeoutMs: 60000 }
+        );
+        const parsedLimit = over.ok ? null : extractContextLimitFromError(over.text);
+        if (parsedLimit) reportedHardLimit = parsedLimit;
+        steps.push({
+          targetK: 1120,
+          ok: over.ok,
+          status: over.status,
+          latencyMs: over.latencyMs,
+          promptTokens: Number(over.json?.usage?.prompt_tokens) || null,
+          ...(parsedLimit ? { reportedHardLimit: parsedLimit } : {})
+        });
+      }
+      contextResult = {
+        verifiedMaxInputTokens: maxVerifiedInputTokens || null,
+        inputContextLimitTokens: reportedHardLimit || (maxVerifiedInputTokens >= 900000 ? 1048576 : null),
+        steps
+      };
+    }
+
+    // 4. Optional step-up concurrency probe (--mode stress): 2 -> 4 -> 8 -> 16, stop immediately at first HTTP 429
     let stressResult = null;
     let safeConcurrency = Math.min(policy.perKeyConcurrency, docMaxConcurrency || policy.perKeyConcurrency);
     if (mode === 'stress') {
-      const levels = [2, 4, 8].filter(n => n <= Math.max(2, Number(maxStressConcurrency) || 8));
+      const levels = [2, 4, 8, 16].filter(n => n <= Math.max(2, Number(maxStressConcurrency) || 16));
       let maxClean = 1;
       let firstRateLimitAt = null;
       const steps = [];
@@ -251,6 +335,11 @@ export async function calibrateProvider({
       verifiedAt,
       mode,
       model: targetModel,
+      ...(contextResult ? {
+        verifiedMaxInputTokens: contextResult.verifiedMaxInputTokens,
+        inputContextLimitTokens: contextResult.inputContextLimitTokens,
+        contextProbeSteps: contextResult.steps
+      } : {}),
       omitMaxTokensSupported: omitMaxTokensAccepted,
       maxOutputTokens: acceptedMaxOutput,
       recommendedTimeoutMs,

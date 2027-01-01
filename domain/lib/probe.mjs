@@ -1,4 +1,5 @@
 import { redactSecrets } from './env.mjs';
+import { buildEgressCleanupSuggestion } from './clash-egress.mjs';
 import { buildProfileHeaders } from './headers.mjs';
 import { planFleetIsolation } from './isolation.mjs';
 import { resolvePolicy } from './policy.mjs';
@@ -126,6 +127,41 @@ export async function probeSlotModels(slot, providerBundle, { fetchImpl, timeout
   }
 }
 
+const IPV4_RE = /\b(\d{1,3}(?:\.\d{1,3}){3})\b/;
+
+export function isLocalhostBaseUrl(baseUrl) {
+  try {
+    const u = new URL(baseUrl);
+    return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '::1';
+  } catch {
+    return false;
+  }
+}
+
+export async function probeSlotEgressIp(slot, {
+  fetchImpl,
+  egressCheckUrl = null,
+  timeoutMs = 8000
+} = {}) {
+  const candidates = egressCheckUrl
+    ? [egressCheckUrl]
+    : ['https://myip.ipip.net/', 'https://api.ipify.org?format=json'];
+  const headers = { 'User-Agent': 'curl/8.11.1', Accept: '*/*' };
+  for (const url of candidates) {
+    try {
+      const res = await fetchJson(url, headers, { fetchImpl, timeoutMs });
+      if (!res.ok) continue;
+      const ip = res.json?.ip || res.text.match(IPV4_RE)?.[1] || null;
+      if (ip) {
+        return { ok: true, ip, source: url, latencyMs: res.latencyMs, detail: res.text.trim().slice(0, 100) };
+      }
+    } catch {
+      // Try next fallback endpoint
+    }
+  }
+  return { ok: false, ip: null };
+}
+
 export async function probeFleet({
   providerId,
   fleetProviders,
@@ -138,6 +174,8 @@ export async function probeFleet({
   isolationMode,
   includeModels = false,
   modelFilter = null,
+  checkEgressIp = 'auto',
+  egressCheckUrl = null,
   fetchImplOverride = null,
   env = process.env,
   allowWindowsRegistry = true
@@ -167,11 +205,25 @@ export async function probeFleet({
   }
 
   if (allSlots.length === 0) {
+    const cleanupSuggestions = [];
+    for (const [pid, bundle] of bundles.entries()) {
+      const suggestion = buildEgressCleanupSuggestion({
+        providerId: pid,
+        providerManifest: bundle.manifest,
+        reason: 'NO_ACTIVE_KEYS_WITH_LEFTOVER_EGRESS',
+        slots: [],
+        dataDir,
+        env,
+        allowWindowsRegistry
+      });
+      if (suggestion) cleanupSuggestions.push(suggestion);
+    }
     return {
       ok: false,
       errorCode: 'NO_ACTIVE_SLOTS',
       message: 'No API keys resolved for requested provider(s)',
-      missingSlots
+      missingSlots,
+      ...(cleanupSuggestions.length > 0 ? { cleanupSuggestions } : {})
     };
   }
 
@@ -188,6 +240,7 @@ export async function probeFleet({
 
   const slotReports = [];
   const modelCatalogs = {};
+  const warnings = [...isolation.warnings];
 
   for (const slot of isolation.slots) {
     const bundle = bundles.get(slot.providerId);
@@ -197,8 +250,14 @@ export async function probeFleet({
       maxSockets: slot.effectiveConcurrency + 1,
       fetchImplOverride
     });
+    const pPlan = isolation.providerPlans[slot.providerId];
+    const shouldCheckEgress = checkEgressIp === true
+      || (checkEgressIp === 'auto' && pPlan?.slotCount >= 2 && !isLocalhostBaseUrl(slot.baseUrl));
     try {
       const balance = await probeSlotBalance(slot, bundle, { fetchImpl: transport.fetchImpl });
+      const egressIpProbe = shouldCheckEgress
+        ? await probeSlotEgressIp(slot, { fetchImpl: transport.fetchImpl, egressCheckUrl })
+        : null;
       if (includeModels && (!modelCatalogs[slot.providerId] || !modelCatalogs[slot.providerId].ok)) {
         modelCatalogs[slot.providerId] = await probeSlotModels(slot, bundle, {
           fetchImpl: transport.fetchImpl,
@@ -214,6 +273,7 @@ export async function probeFleet({
         keySource: slot.keySource,
         egressMode: slot.egressMode,
         proxyRedacted: slot.proxyRedacted,
+        ...(egressIpProbe ? { egressIp: egressIpProbe.ip, egressDetail: egressIpProbe.detail || null } : {}),
         headerProfile: slot.headerProfile.id,
         effectiveConcurrency: slot.effectiveConcurrency,
         balance
@@ -223,13 +283,63 @@ export async function probeFleet({
     }
   }
 
+  // Real egress IP deduplication audit across sibling slots of the same provider
+  const egressCollisions = [];
+  const checkedSlots = slotReports.filter(r => r.egressIp);
+  const ipIndex = new Map();
+  for (const r of checkedSlots) {
+    const key = `${r.providerId}::${r.egressIp}`;
+    if (!ipIndex.has(key)) ipIndex.set(key, []);
+    ipIndex.get(key).push(r.slotId);
+  }
+  for (const [key, slotIds] of ipIndex.entries()) {
+    if (slotIds.length >= 2) {
+      const [pid, ip] = key.split('::');
+      egressCollisions.push({ providerId: pid, ip, slots: slotIds });
+      warnings.push(
+        `DUPLICATE_REAL_EGRESS_IP: Provider "${pid}" slots [${slotIds.join(', ')}] resolved to the same real egress IP ${ip}. Check proxy routing rules (e.g. CN DIRECT bypass) or bind dedicated node listeners.`
+      );
+    }
+  }
+
+  const egressAudit = checkedSlots.length > 0
+    ? {
+      checked: true,
+      verified: egressCollisions.length === 0,
+      collisions: egressCollisions
+    }
+    : null;
+
+  const cleanupSuggestions = [];
+  for (const [pid, bundle] of bundles.entries()) {
+    const pReports = slotReports.filter(r => r.providerId === pid);
+    const balanceChecks = pReports.filter(r => r.balance?.supported && r.balance?.ok && typeof r.balance.totalRemain === 'number');
+    if (balanceChecks.length > 0 && balanceChecks.length === pReports.length && balanceChecks.every(r => r.balance.totalRemain <= 0)) {
+      const suggestion = buildEgressCleanupSuggestion({
+        providerId: pid,
+        providerManifest: bundle.manifest,
+        reason: 'ALL_BALANCES_DEPLETED',
+        slots: pReports,
+        dataDir,
+        env,
+        allowWindowsRegistry
+      });
+      if (suggestion) {
+        cleanupSuggestions.push(suggestion);
+        warnings.push(suggestion.promptUser);
+      }
+    }
+  }
+
   return {
     ok: slotReports.some(r => !r.balance.supported || r.balance.ok),
     checkedAt: new Date().toISOString(),
     isolationMode: isolation.isolationMode,
     effectiveTotalConcurrency: isolation.effectiveTotalConcurrency,
     providerPlans: isolation.providerPlans,
-    warnings: isolation.warnings,
+    warnings,
+    ...(egressAudit ? { egressAudit } : {}),
+    ...(cleanupSuggestions.length > 0 ? { cleanupSuggestions } : {}),
     slots: slotReports,
     missingSlots,
     ...(includeModels ? { models: modelCatalogs } : {})

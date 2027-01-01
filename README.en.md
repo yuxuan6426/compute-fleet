@@ -24,9 +24,9 @@
 ## Why Compute Fleet?
 
 - **Escape Single-Turn Harness Bottlenecks**: Move hundreds of items out of interactive context into a non-head-of-line-blocking cross-provider queue while keeping the main agent conversation clean.
-- **Multi-Provider Isolation Inside One Cell**: Ships with reference adapters (`aiping` and generic `openai-compat`). Onboard any new third-party API using an `.env` file or OS env var plus its developer docs URL — isolated config, custom scripts, and platform notes stay cleanly separated under `data/providers/<id>/`.
-- **Live Calibration & Full-Output Capacity by Default**: `calibrate` verifies real latency, highest accepted `max_tokens` ladder, JSON mode, and optional step-up concurrency ceilings, persisting calibrated limits back into the provider profile. Batch execution defaults to `maxTokens: "auto"`, releasing native full model output instead of clipping long reasoning responses to tiny caps.
-- **Adaptive Team Multi-Key Isolation**: Every key slot gets an isolated HTTP/TLS connection pool and a mutually exclusive ordinary HTTP client profile. With per-slot proxies, each key runs over its own `CONNECT` tunnel; without proxies, sibling slots on the same provider automatically downgrade to concurrency `1` with staggered randomized gaps while different providers keep running in parallel.
+- **Multi-Provider Isolation Inside One Cell**: Ships with reference adapters (`aiping` and generic `openai-compat`). Onboard any new third-party API using an `.env` file or OS env var plus its developer docs URL — isolated config, custom scripts, and platform notes stay separated under `data/providers/<id>/`, with automatic discovery for numbered or tagged multi-key suffixes (such as `MY_CLOUD_API_KEY_TEAM_A`).
+- **Live Calibration & Full-Output / Frontier Context Support**: `calibrate` verifies real latency, highest accepted `max_tokens` ladder, frontier input context (`128K → 256K → 512K → 1M`), JSON mode, and optional step-up concurrency ceilings, persisting calibrated limits back into the provider profile. Batch execution defaults to `maxTokens: "auto"` with native SSE stream assembly and empty-content retry guards so long reasoning responses stay unclipped.
+- **Adaptive Multi-Key Isolation, Real Egress IP Guard & Symmetric Build/Teardown**: Every key slot gets an isolated HTTP/TLS connection pool and a mutually exclusive client profile. Supports both all-distinct proxies and mixed `1 direct + distinct proxy listeners` parallel execution, with preflight real egress IP deduplication before dispatching requests (`auto` auto-downgrades collisions to serialized soft-isolation; `strict-proxy` aborts before spend). Pair `ensure-egress` and `teardown-egress` to provision and cleanly dismantle temporary local proxy ports and `*_PROXY` env vars, with automatic cleanup reminders once all slots are exhausted.
 
 ## System Architecture
 
@@ -38,25 +38,23 @@
   </picture>
 </p>
 
-## AI-Native Quickstart (Paste into Any Coding Agent)
+## AI-Native One-Sentence Quickstart (Reuse Directly Without Building New Tooling)
 
-Paste the prompt below into **Codex / Claude Code / Antigravity / Cursor** to bootstrap this cell into a permanent local directory:
+Paste the prompt below into **Codex / Claude Code / Antigravity / Cursor** (optionally adding your platform docs URL and env var name) to install, calibrate, isolate multiple keys, and run batches immediately without writing custom glue scripts:
 
 ```text
-Please install and verify Compute Fleet (an ASC 2.0 multi-provider multi-key batch skill cell) in my permanent local workspace.
+Please install and directly reuse Compute Fleet (https://github.com/yuxuan6426/compute-fleet.git) without creating duplicate scripts or custom skills.
 
 [Reference Paths]
 - Repository Guide: https://github.com/yuxuan6426/compute-fleet/blob/main/README.en.md
 - Runtime Instructions: https://github.com/yuxuan6426/compute-fleet/blob/main/GUIDE.md
 - Domain Workflow: https://github.com/yuxuan6426/compute-fleet/blob/main/domain/guide.md
-- ASC Reference Workspace: https://github.com/yuxuan6426/eve-of-rsi/tree/workspace-showcase
+- Isolation & Teardown Spec: https://github.com/yuxuan6426/compute-fleet/blob/main/domain/okf/multi-key-isolation.md
 
 [Steps]
-1. Verify Node.js 24+ and Git are available.
-2. Never clone into temporary folders or relative outputs/ directories. Confirm a permanent root path (Windows: D:\ASC\suites\compute-fleet, macOS/Linux: ~/ASC/suites/compute-fleet), then run:
-   git clone https://github.com/yuxuan6426/compute-fleet.git <PERMANENT_PATH>
-3. Run node asc.mjs pulse inside that directory to complete offline verification.
-4. If I have configured an API key in env or a .env file, run node domain/cli.mjs probe --provider aiping --models and node domain/cli.mjs calibrate --provider aiping --mode gentle, then summarize the verified limits.
+1. Verify Node.js 24+ and Git are available. Never clone into temporary folders or relative outputs/ directories; confirm a permanent root path (Windows: D:\ASC\suites\compute-fleet, macOS/Linux: ~/ASC/suites/compute-fleet), clone the repo, and run node asc.mjs pulse.
+2. Reuse the built-in CLI to onboard any platform I provide (env var/.env + docs URL) via onboard --verify and calibrate (supports --probe-context from 128K to 1M) so limits are verified and persisted cleanly.
+3. If I provide multiple keys on the same platform, run probe to verify distinct real egress IPs, use ensure-egress --provider <id> --persist-env when dedicated local listeners are needed, and proactively ask me whether to run teardown-egress --provider <id> once credits are exhausted or no longer needed.
 ```
 
 ## CLI Quick Reference
@@ -64,13 +62,17 @@ Please install and verify Compute Fleet (an ASC 2.0 multi-provider multi-key bat
 - **`node domain/cli.mjs providers`**
   List built-in and isolated user-onboarded providers.
 - **`node domain/cli.mjs onboard --provider <id> --doc-url <url> --verify`**
-  Onboard a new platform from env + docs URL and run live calibration.
-- **`node domain/cli.mjs calibrate --provider <id> [--mode stress]`**
-  Verify latency, output token ceiling, JSON mode, and optional step-up concurrency limits.
-- **`node domain/cli.mjs probe --provider aiping --models`**
-  Zero-cost balance, live model catalog, and slot isolation probe.
+  Onboard any new platform from env + docs URL and run live calibration.
+- **`node domain/cli.mjs calibrate --provider <id> [--mode stress] [--probe-context]`**
+  Verify latency, output token ceiling, frontier context (`128K → 1M`), JSON mode, and step-up concurrency limits.
+- **`node domain/cli.mjs probe --provider <id> --models`**
+  Zero-cost balance, live model catalog, slot isolation, and real egress IP deduplication audit.
+- **`node domain/cli.mjs ensure-egress --provider <id> --persist-env`**
+  Provision dedicated local node-pinned proxy listeners for multi-key parallel egress and persist `*_PROXY` env vars.
+- **`node domain/cli.mjs teardown-egress --provider <id> [--dry-run]`**
+  Cleanly dismantle temporary per-provider proxy listeners and `*_PROXY` env vars once credits are depleted.
 - **`node domain/cli.mjs run --manifest task.json --out ./run --track-balance`**
-  Execute multi-provider batch workloads with full-output `auto` default.
+  Execute multi-provider batch workloads with full-output `auto` default, preflight egress IP collision protection, and exhaustion cleanup reminders.
 - **`node domain/cli.mjs resume --run ./run`**
   Zero-duplicate resume from atomic JSONL checkpoints.
 

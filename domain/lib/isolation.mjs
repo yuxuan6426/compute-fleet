@@ -44,9 +44,10 @@ export function planFleetIsolation(slots, {
 
     const normalizedProxies = group.map(s => (s.proxyUrl ? normalizeProxyUrl(s.proxyUrl) : null));
     const configuredProxies = normalizedProxies.filter(Boolean);
+    const directCount = group.length - configuredProxies.length;
     const uniqueProxies = new Set(configuredProxies);
     const hasDuplicateProxy = uniqueProxies.size < configuredProxies.length;
-    const allHaveDistinctProxies = configuredProxies.length === group.length && !hasDuplicateProxy;
+    const allHaveDistinctEgress = directCount <= 1 && !hasDuplicateProxy;
 
     let egressMode = 'single-slot';
     let siblingSerialize = false;
@@ -63,8 +64,8 @@ export function planFleetIsolation(slots, {
         );
       }
 
-      if (allHaveDistinctProxies && isolationMode !== 'soft') {
-        egressMode = 'distinct-proxies';
+      if (allHaveDistinctEgress && isolationMode !== 'soft') {
+        egressMode = directCount === 0 ? 'distinct-proxies' : 'mixed-direct-and-proxies';
         siblingSerialize = false;
         effectivePerKeyCap = perKeyConcurrency;
         gapMinMs = minJitterMs;
@@ -72,7 +73,7 @@ export function planFleetIsolation(slots, {
         keepAlive = true;
       } else if (isolationMode === 'strict-proxy') {
         throw new PolicyViolationError(
-          `Provider "${providerId}" has ${group.length} active key slots without distinct per-slot proxies (isolationMode=strict-proxy).`,
+          `Provider "${providerId}" has ${group.length} active key slots (${directCount} direct) without distinct per-slot egresses (isolationMode=strict-proxy).`,
           'DISTINCT_PROXY_REQUIRED'
         );
       } else {

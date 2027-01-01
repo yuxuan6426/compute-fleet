@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { calibrateProvider } from './lib/calibrate.mjs';
+import { ensureClashEgress, teardownClashEgress } from './lib/clash-egress.mjs';
 import { readJsonl, runFleetBatch } from './lib/engine.mjs';
 import { probeFleet } from './lib/probe.mjs';
 import { listProviders, onboardProvider } from './lib/providers.mjs';
@@ -56,10 +57,13 @@ function printHelp() {
     '  providers [--data-dir <dir>]',
     '  onboard   --provider <id> --doc-url <url> [--base-url <url>] [--env-var <VAR>] [--env-file <path>]',
     '            [--balance-path <path>] [--currency <CNY|USD>] [--name <label>] [--fetch-doc] [--verify] [--mode <gentle|stress>] [--data-dir <dir>]',
-    '  calibrate --provider <id> [--mode <gentle|stress>] [--model <id>] [--max-stress-concurrency <n>]',
+    '  calibrate --provider <id> [--mode <gentle|stress>] [--model <id>] [--probe-context] [--max-stress-concurrency <n>]',
     '            [--doc-timeout-ms <ms>] [--doc-max-concurrency <n>] [--doc-max-output-tokens <n>] [--no-write-back] [--env-file <path>] [--data-dir <dir>]',
     '  probe     [--provider <id> | --fleet <fleet.json>] [--models] [--filter <regex>]',
     '            [--env-file <path>] [--env-vars <K1,K2>] [--proxies <P1,P2>] [--isolation-mode <auto|strict-proxy|soft>]',
+    '  ensure-egress --provider <id> [--base-port <n>] [--clash-dir <dir>] [--persist-env] [--all-proxy] [--dry-run]',
+    '            [--env-file <path>] [--env-vars <K1,K2>] [--data-dir <dir>]',
+    '  teardown-egress --provider <id> [--clash-dir <dir>] [--keep-env] [--keep-listeners] [--dry-run] [--data-dir <dir>]',
     '  recipes',
     '  init-task --recipe <id> --dir <target-dir> [--name <job>] [--provider <id>] [--models <m1,m2>]',
     '  run       (--manifest <task.json> | --recipe <id> --input-dir <dir>) --out <run-dir>',
@@ -115,7 +119,8 @@ async function main() {
         providerId: result.providerId,
         mode: opts.mode === 'stress' ? 'stress' : 'gentle',
         model: opts.model || null,
-        maxStressConcurrency: opts['max-stress-concurrency'] ? Number(opts['max-stress-concurrency']) : 8,
+        probeContext: Boolean(opts['probe-context']),
+        maxStressConcurrency: opts['max-stress-concurrency'] ? Number(opts['max-stress-concurrency']) : 16,
         docTimeoutMs: opts['doc-timeout-ms'] ? Number(opts['doc-timeout-ms']) : null,
         docMaxConcurrency: opts['doc-max-concurrency'] ? Number(opts['doc-max-concurrency']) : null,
         docMaxOutputTokens: opts['doc-max-output-tokens'] ? Number(opts['doc-max-output-tokens']) : null,
@@ -137,7 +142,8 @@ async function main() {
       providerId: opts.provider,
       mode: opts.mode === 'stress' ? 'stress' : 'gentle',
       model: opts.model || null,
-      maxStressConcurrency: opts['max-stress-concurrency'] ? Number(opts['max-stress-concurrency']) : 8,
+      probeContext: Boolean(opts['probe-context']),
+      maxStressConcurrency: opts['max-stress-concurrency'] ? Number(opts['max-stress-concurrency']) : 16,
       docTimeoutMs: opts['doc-timeout-ms'] ? Number(opts['doc-timeout-ms']) : null,
       docMaxConcurrency: opts['doc-max-concurrency'] ? Number(opts['doc-max-concurrency']) : null,
       docMaxOutputTokens: opts['doc-max-output-tokens'] ? Number(opts['doc-max-output-tokens']) : null,
@@ -170,6 +176,40 @@ async function main() {
       isolationMode: opts['isolation-mode'],
       includeModels: Boolean(opts.models),
       modelFilter: opts.filter || null
+    });
+    console.log(JSON.stringify(report, null, 2));
+    if (!report.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === 'ensure-egress') {
+    if (!opts.provider) throw new Error('ensure-egress requires --provider <id>');
+    const report = await ensureClashEgress({
+      providerId: opts.provider,
+      dataDir,
+      basePort: opts['base-port'] ? Number(opts['base-port']) : 7898,
+      clashDir: opts['clash-dir'] || null,
+      envFile: opts['env-file'],
+      envVars: splitCsv(opts['env-vars']),
+      proxyUrls: splitCsv(opts.proxies),
+      persistEnv: Boolean(opts['persist-env']),
+      dryRun: Boolean(opts['dry-run']),
+      allProxy: Boolean(opts['all-proxy'])
+    });
+    console.log(JSON.stringify(report, null, 2));
+    if (!report.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === 'teardown-egress') {
+    if (!opts.provider) throw new Error('teardown-egress requires --provider <id>');
+    const report = await teardownClashEgress({
+      providerId: opts.provider,
+      dataDir,
+      clashDir: opts['clash-dir'] || null,
+      dryRun: Boolean(opts['dry-run']),
+      keepEnv: Boolean(opts['keep-env']),
+      keepListeners: Boolean(opts['keep-listeners'])
     });
     console.log(JSON.stringify(report, null, 2));
     if (!report.ok) process.exitCode = 1;
@@ -261,7 +301,9 @@ async function main() {
       maxTokensBudget: opts['max-tokens'] ? Number(opts['max-tokens']) : cfg.maxTokensBudget,
       timeoutMs: opts['timeout-ms'] ? Number(opts['timeout-ms']) : cfg.timeoutMs,
       maxRetries: cfg.maxRetries,
-      envFile: opts['env-file']
+      envFile: opts['env-file'] || cfg.envFile || undefined,
+      envVars: splitCsv(opts['env-vars']) || cfg.envVars || undefined,
+      proxyUrls: splitCsv(opts.proxies) || undefined
     });
     console.log(JSON.stringify(summary, null, 2));
     return;

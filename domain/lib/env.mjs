@@ -58,6 +58,24 @@ export function readWindowsUserEnv(name) {
   }
 }
 
+export function listWindowsUserEnvNames() {
+  if (process.platform !== 'win32') return [];
+  try {
+    const out = execFileSync('reg', ['query', 'HKCU\\Environment'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+    const names = [];
+    for (const line of out.split(/\r?\n/)) {
+      const m = line.match(/^\s+([A-Za-z_][A-Za-z0-9_]*)\s+REG_(?:EXPAND_)?SZ\b/);
+      if (m) names.push(m[1]);
+    }
+    return names;
+  } catch {
+    return [];
+  }
+}
+
 export function resolveSecret({
   envVar,
   envFile,

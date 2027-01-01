@@ -3,7 +3,13 @@ import http from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { calibrateProvider } from './lib/calibrate.mjs';
+import { calibrateProvider, FRONTIER_CONTEXT_LADDER_K } from './lib/calibrate.mjs';
+import {
+  parseListenersFromYaml,
+  removeListenersFromYaml,
+  teardownClashEgress,
+  upsertListenersInYaml
+} from './lib/clash-egress.mjs';
 import { maskKey, parseDotEnv, redactSecrets, resolveSecret } from './lib/env.mjs';
 import { allocateSlotHeaderProfiles, sanitizeLocalPaths } from './lib/headers.mjs';
 import { planFleetIsolation } from './lib/isolation.mjs';
@@ -180,6 +186,14 @@ function startLocalMockApi() {
 
         setTimeout(() => {
           inFlightA -= 1;
+          if (jsonBody?.stream) {
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            res.write(`data: ${JSON.stringify({ model: jsonBody.model, choices: [{ delta: { reasoning_content: 'think ' } }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ model: jsonBody.model, choices: [{ delta: { content: 'stream:' } }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ model: jsonBody.model, choices: [{ delta: { content: jsonBody.model } }], usage: { prompt_tokens: 15, completion_tokens: 9, total_tokens: 24 } })}\n\n`);
+            res.end('data: [DONE]\n\n');
+            return;
+          }
           const wantsJson = jsonBody?.response_format?.type === 'json_object';
           const content = wantsJson
             ? JSON.stringify({ ok: true, model: jsonBody.model })
@@ -192,6 +206,19 @@ function startLocalMockApi() {
             usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 }
           }));
         }, 25);
+        return;
+      }
+
+      if (req.url === '/v1/egress-ip' && req.method === 'GET') {
+        const ip = req.headers['x-mock-egress-ip'] || '203.0.113.10';
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ip }));
+        return;
+      }
+
+      if (req.url === '/v1/egress-ip-same' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ip: '203.0.113.10' }));
         return;
       }
 
@@ -220,17 +247,19 @@ function startLocalMockApi() {
   });
 }
 
-function startLocalHttpProxy() {
+function startLocalHttpProxy(mockEgressIp = null) {
   let proxiedCount = 0;
   const server = http.createServer((clientReq, clientRes) => {
     proxiedCount += 1;
     const target = new URL(clientReq.url);
+    const headers = { ...clientReq.headers };
+    if (mockEgressIp) headers['x-mock-egress-ip'] = mockEgressIp;
     const proxyReq = http.request({
       hostname: target.hostname,
       port: Number(target.port) || 80,
       path: `${target.pathname}${target.search}`,
       method: clientReq.method,
-      headers: clientReq.headers
+      headers
     }, proxyRes => {
       clientRes.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
       proxyRes.pipe(clientRes);
@@ -278,8 +307,8 @@ export async function test({ rules }) {
   // 2. Env file + secret masking + path sanitization
   const sandbox = mkdtempSync(join(tmpdir(), 'compute-fleet-test-'));
   const api = await startLocalMockApi();
-  const proxy1 = await startLocalHttpProxy();
-  const proxy2 = await startLocalHttpProxy();
+  const proxy1 = await startLocalHttpProxy('198.51.100.20');
+  const proxy2 = await startLocalHttpProxy('198.51.100.21');
 
   try {
     const envPath = join(sandbox, 'team.env');
@@ -351,6 +380,23 @@ export async function test({ rules }) {
     assert.equal(softPlan.providerPlans.aiping.siblingSerialize, true);
     assert.equal(softPlan.providerPlans.aiping.effectivePerKeyCap, 1);
     assert.ok(softPlan.warnings.length >= 1);
+
+    // Mixed 1 direct + 1 distinct proxy unlocks parallel egress; 2 direct + 1 proxy still serializes
+    const mixedPlan = planFleetIsolation([
+      { slotId: 's1', providerId: 'aiping', proxyUrl: null },
+      { slotId: 's2', providerId: 'aiping', proxyUrl: proxy1.proxyUrl }
+    ], { isolationMode: 'auto', perKeyConcurrency: 3 });
+    assert.equal(mixedPlan.providerPlans.aiping.egressMode, 'mixed-direct-and-proxies');
+    assert.equal(mixedPlan.providerPlans.aiping.siblingSerialize, false);
+    assert.equal(mixedPlan.effectiveTotalConcurrency, 6);
+
+    const twoDirectPlan = planFleetIsolation([
+      { slotId: 's1', providerId: 'aiping', proxyUrl: null },
+      { slotId: 's2', providerId: 'aiping', proxyUrl: null },
+      { slotId: 's3', providerId: 'aiping', proxyUrl: proxy1.proxyUrl }
+    ], { isolationMode: 'auto', perKeyConcurrency: 3 });
+    assert.equal(twoDirectPlan.providerPlans.aiping.egressMode, 'shared-soft-isolated');
+    assert.equal(twoDirectPlan.providerPlans.aiping.siblingSerialize, true);
     checks.push('adaptive-hybrid-slot-isolation-modes');
 
     // 5. Real local multi-proxy HTTP tunnel + probe + batch + path redaction + structured JSON
@@ -372,7 +418,265 @@ export async function test({ rules }) {
     assert.equal(probeReport.slots[0].balance.totalRemain, 210.75);
     assert.equal(probeReport.models['hackathon-cloud'].totalCount, 3);
     assert.ok(proxy1.getCount() >= 1 && proxy2.getCount() >= 1);
-    checks.push('distinct-proxy-tunnel-and-aiping-compatible-probe');
+
+    // 5b. Real egress IP deduplication audit (distinct mixed direct+proxy passes; silent IP collision warns)
+    const distinctEgressProbe = await probeFleet({
+      providerId: 'hackathon-cloud',
+      dataDir: isolatedDataDir,
+      checkEgressIp: true,
+      egressCheckUrl: `${api.baseUrl}/egress-ip`,
+      slotConfigs: [
+        { id: 'slot-direct', envVar: 'TEAM_KEY_1', envFile: envPath, proxyUrl: null },
+        { id: 'slot-proxy1', envVar: 'TEAM_KEY_2', envFile: envPath, proxyUrl: proxy1.proxyUrl }
+      ],
+      env: {},
+      allowWindowsRegistry: false
+    });
+    assert.equal(distinctEgressProbe.providerPlans['hackathon-cloud'].egressMode, 'mixed-direct-and-proxies');
+    assert.equal(distinctEgressProbe.egressAudit?.checked, true);
+    assert.equal(distinctEgressProbe.egressAudit?.verified, true);
+    assert.equal(distinctEgressProbe.egressAudit?.collisions.length, 0);
+    assert.equal(distinctEgressProbe.slots[0].egressIp, '203.0.113.10');
+    assert.equal(distinctEgressProbe.slots[1].egressIp, '198.51.100.20');
+
+    const collisionEgressProbe = await probeFleet({
+      providerId: 'hackathon-cloud',
+      dataDir: isolatedDataDir,
+      checkEgressIp: true,
+      egressCheckUrl: `${api.baseUrl}/egress-ip-same`,
+      slotConfigs: [
+        { id: 'slot-direct', envVar: 'TEAM_KEY_1', envFile: envPath, proxyUrl: null },
+        { id: 'slot-proxy1', envVar: 'TEAM_KEY_2', envFile: envPath, proxyUrl: proxy1.proxyUrl }
+      ],
+      env: {},
+      allowWindowsRegistry: false
+    });
+    assert.equal(collisionEgressProbe.egressAudit?.checked, true);
+    assert.equal(collisionEgressProbe.egressAudit?.verified, false);
+    assert.equal(collisionEgressProbe.egressAudit?.collisions.length, 1);
+    assert.ok(collisionEgressProbe.warnings.some(w => w.includes('DUPLICATE_REAL_EGRESS_IP')));
+
+    // 5c. Runtime preflight real egress IP guard in runFleetBatch (auto-downgrade on collision, fail-closed in strict-proxy, parallel on distinct IPs)
+    api.resetMetrics();
+    const collisionRun = await runFleetBatch({
+      manifest: {
+        jobName: 'runtime-egress-collision-downgrade',
+        minJitterMs: 5,
+        maxJitterMs: 10,
+        sharedGapMinMs: 15,
+        sharedGapMaxMs: 25,
+        fleet: [{
+          providerId: 'hackathon-cloud',
+          slots: [
+            { id: 'rt-direct', envVar: 'TEAM_KEY_1', envFile: envPath, proxyUrl: null },
+            { id: 'rt-proxy1', envVar: 'TEAM_KEY_2', envFile: envPath, proxyUrl: proxy1.proxyUrl }
+          ]
+        }],
+        model: 'Qwen3-32B',
+        items: [
+          { custom_id: 'c-1', inputText: 'one' },
+          { custom_id: 'c-2', inputText: 'two' },
+          { custom_id: 'c-3', inputText: 'three' }
+        ]
+      },
+      baseDir: sandbox,
+      outDir: join(sandbox, 'run-egress-collision'),
+      dataDir: isolatedDataDir,
+      verifyEgressIp: true,
+      egressCheckUrl: `${api.baseUrl}/egress-ip-same`,
+      env: {},
+      allowWindowsRegistry: false
+    });
+    assert.equal(collisionRun.status, 'completed');
+    assert.equal(collisionRun.egressAudit?.checked, true);
+    assert.equal(collisionRun.egressAudit?.verified, false);
+    assert.equal(collisionRun.egressAudit?.downgraded, true);
+    assert.equal(collisionRun.providerPlans['hackathon-cloud'].egressMode, 'shared-soft-isolated');
+    assert.equal(collisionRun.providerPlans['hackathon-cloud'].siblingSerialize, true);
+    assert.equal(api.getMaxConcurrent(), 1, 'Runtime egress collision must force serialized execution');
+    assert.ok(collisionRun.warnings.some(w => w.includes('DUPLICATE_REAL_EGRESS_IP')));
+
+    api.resetMetrics();
+    await assert.rejects(() => runFleetBatch({
+      manifest: {
+        jobName: 'runtime-egress-strict-reject',
+        isolationMode: 'strict-proxy',
+        fleet: [{
+          providerId: 'hackathon-cloud',
+          slots: [
+            { id: 'rt-direct', envVar: 'TEAM_KEY_1', envFile: envPath, proxyUrl: null },
+            { id: 'rt-proxy1', envVar: 'TEAM_KEY_2', envFile: envPath, proxyUrl: proxy1.proxyUrl }
+          ]
+        }],
+        model: 'Qwen3-32B',
+        items: [{ custom_id: 's-1', inputText: 'should fail before request' }]
+      },
+      baseDir: sandbox,
+      outDir: join(sandbox, 'run-egress-strict-reject'),
+      dataDir: isolatedDataDir,
+      verifyEgressIp: true,
+      egressCheckUrl: `${api.baseUrl}/egress-ip-same`,
+      env: {},
+      allowWindowsRegistry: false
+    }), err => err.code === 'DUPLICATE_REAL_EGRESS_IP');
+    assert.equal(api.received.length, 0, 'strict-proxy egress collision must abort before sending chat requests');
+
+    api.resetMetrics();
+    const distinctRun = await runFleetBatch({
+      manifest: {
+        jobName: 'runtime-egress-distinct-parallel',
+        perKeyConcurrency: 2,
+        minJitterMs: 5,
+        maxJitterMs: 10,
+        fleet: [{
+          providerId: 'hackathon-cloud',
+          slots: [
+            { id: 'rt-direct', envVar: 'TEAM_KEY_1', envFile: envPath, proxyUrl: null },
+            { id: 'rt-proxy1', envVar: 'TEAM_KEY_2', envFile: envPath, proxyUrl: proxy1.proxyUrl }
+          ]
+        }],
+        model: 'Qwen3-32B',
+        items: [
+          { custom_id: 'd-1', inputText: 'one' },
+          { custom_id: 'd-2', inputText: 'two' },
+          { custom_id: 'd-3', inputText: 'three' },
+          { custom_id: 'd-4', inputText: 'four' }
+        ]
+      },
+      baseDir: sandbox,
+      outDir: join(sandbox, 'run-egress-distinct'),
+      dataDir: isolatedDataDir,
+      verifyEgressIp: true,
+      egressCheckUrl: `${api.baseUrl}/egress-ip`,
+      env: {},
+      allowWindowsRegistry: false
+    });
+    assert.equal(distinctRun.status, 'completed');
+    assert.equal(distinctRun.egressAudit?.verified, true);
+    assert.equal(distinctRun.egressAudit?.downgraded, false);
+    assert.equal(distinctRun.providerPlans['hackathon-cloud'].egressMode, 'mixed-direct-and-proxies');
+    assert.ok(api.getMaxConcurrent() >= 2, 'Verified distinct mixed egress must execute in parallel');
+
+    // 5d. Clash Verge Merge.yaml listeners upsert idempotency
+    const sampleYaml = 'mode: rule\nmixed-port: 7897\n';
+    const withOne = upsertListenersInYaml(sampleYaml, [
+      { name: 'my-cloud-key2', type: 'mixed', port: 7898, listen: '127.0.0.1', proxy: 'Node-A' }
+    ]);
+    const withTwo = upsertListenersInYaml(withOne, [
+      { name: 'my-cloud-key2', type: 'mixed', port: 7898, listen: '127.0.0.1', proxy: 'Node-A-Updated' },
+      { name: 'my-cloud-key3', type: 'mixed', port: 7899, listen: '127.0.0.1', proxy: 'Node-B' }
+    ]);
+    const parsedListeners = parseListenersFromYaml(withTwo);
+    assert.equal(parsedListeners.length, 2);
+    assert.equal(parsedListeners[0].proxy, 'Node-A-Updated');
+    assert.equal(parsedListeners[1].port, 7899);
+    assert.ok(withTwo.includes('mixed-port: 7897'));
+
+    // 5e. Symmetric teardown-egress (YAML removal + Mihomo reload + env removal) & proactive cleanupSuggestions
+    const removedOne = removeListenersFromYaml(withTwo, { names: ['my-cloud-key2'] });
+    assert.equal(removedOne.removed.length, 1);
+    assert.equal(removedOne.kept.length, 1);
+    assert.equal(parseListenersFromYaml(removedOne.text)[0].port, 7899);
+    const removedAll = removeListenersFromYaml(removedOne.text, { ports: [7899] });
+    assert.equal(removedAll.kept.length, 0);
+    assert.ok(!removedAll.text.includes('listeners:'), 'Removing last listener must not leave empty listeners block');
+
+    let reloadCalled = 0;
+    const mockMihomo = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        if (req.method === 'PUT' && req.url.startsWith('/configs')) {
+          reloadCalled += 1;
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+    await new Promise(r => mockMihomo.listen(0, '127.0.0.1', r));
+    try {
+      const mPort = mockMihomo.address().port;
+      const fakeClashDir = join(sandbox, 'fake-clash');
+      mkdirSync(join(fakeClashDir, 'profiles'), { recursive: true });
+      const baseRuntime = [
+        `external-controller: 127.0.0.1:${mPort}`,
+        'secret: test-secret',
+        'mode: rule',
+        'mixed-port: 7897',
+        'listeners:',
+        '  - name: hackathon-cloud-key2',
+        '    type: mixed',
+        '    port: 7898',
+        '    listen: 127.0.0.1',
+        '    proxy: "Node-A"',
+        '  - name: other-provider-key2',
+        '    type: mixed',
+        '    port: 7899',
+        '    listen: 127.0.0.1',
+        '    proxy: "Node-B"',
+        ''
+      ].join('\n');
+      writeFileSync(join(fakeClashDir, 'profiles', 'Merge.yaml'), baseRuntime, 'utf8');
+      writeFileSync(join(fakeClashDir, 'clash-verge.yaml'), baseRuntime, 'utf8');
+
+      const fakeEnvStore = { TEAM_KEY_2_PROXY: 'http://127.0.0.1:7898' };
+      const deletedVars = [];
+      const tdPreview = await teardownClashEgress({
+        providerId: 'hackathon-cloud',
+        dataDir: isolatedDataDir,
+        clashDir: fakeClashDir,
+        dryRun: true,
+        env: {},
+        allowWindowsRegistry: true,
+        listWinEnvNames: () => Object.keys(fakeEnvStore),
+        readWinEnv: k => fakeEnvStore[k] || ''
+      });
+      assert.equal(tdPreview.dryRun, true);
+      assert.equal(tdPreview.plannedRemoveListeners.length, 1);
+      assert.deepEqual(tdPreview.plannedRemoveEnvVars, ['TEAM_KEY_2_PROXY']);
+
+      const tdDone = await teardownClashEgress({
+        providerId: 'hackathon-cloud',
+        dataDir: isolatedDataDir,
+        clashDir: fakeClashDir,
+        env: {},
+        allowWindowsRegistry: true,
+        listWinEnvNames: () => Object.keys(fakeEnvStore),
+        readWinEnv: k => fakeEnvStore[k] || '',
+        deleteWinEnv: k => {
+          deletedVars.push(k);
+          delete fakeEnvStore[k];
+          return { name: k, removed: true };
+        }
+      });
+      assert.equal(tdDone.ok, true);
+      assert.equal(tdDone.reloaded, true);
+      assert.equal(reloadCalled, 1);
+      assert.deepEqual(deletedVars, ['TEAM_KEY_2_PROXY']);
+      const keptListeners = parseListenersFromYaml(readFileSync(join(fakeClashDir, 'profiles', 'Merge.yaml'), 'utf8'));
+      assert.equal(keptListeners.length, 1);
+      assert.equal(keptListeners[0].name, 'other-provider-key2');
+    } finally {
+      await new Promise(r => mockMihomo.close(r));
+    }
+
+    // Probe with 0 active keys but leftover *_PROXY var surfaces proactive cleanupSuggestions
+    const emptyProbe = await probeFleet({
+      providerId: 'hackathon-cloud',
+      dataDir: isolatedDataDir,
+      envFile: join(sandbox, 'nonexistent.env'),
+      env: { TEAM_KEY_ALPHA_PROXY: 'http://127.0.0.1:7898' },
+      allowWindowsRegistry: false
+    });
+    assert.equal(emptyProbe.ok, false);
+    assert.equal(emptyProbe.errorCode, 'NO_ACTIVE_SLOTS');
+    assert.equal(emptyProbe.cleanupSuggestions?.length, 1);
+    assert.equal(emptyProbe.cleanupSuggestions[0].reason, 'NO_ACTIVE_KEYS_WITH_LEFTOVER_EGRESS');
+    assert.ok(emptyProbe.cleanupSuggestions[0].managedEnvVars.includes('TEAM_KEY_ALPHA_PROXY'));
+
+    checks.push('distinct-proxy-tunnel-and-runtime-egress-guard');
 
     // 6. Soft-isolation serialized sibling execution + AIMD 429 recovery + 402 slot failover + resumable JSONL
     api.resetMetrics();
@@ -539,7 +843,7 @@ export async function test({ rules }) {
         maxJitterMs: 10,
         fleet: [
           { providerId: 'hackathon-cloud', slots: [{ id: 'hc-ok', apiKey: 'sk-healthy-key-123456', maxConcurrency: 1 }] },
-          { providerId: 'fast-cloud', slots: [{ id: 'fc-402', apiKey: 'sk-exhausted-key-123456', maxConcurrency: 1 }] }
+          { providerId: 'fast-cloud', slots: [{ id: 'fc-402', apiKey: 'sk-exhausted-key-123456', proxyUrl: proxy1.proxyUrl, maxConcurrency: 1 }] }
         ],
         items: [
           { custom_id: 'hc-1', providerId: 'hackathon-cloud', model: 'Qwen3-32B', inputText: 'ok1' },
@@ -550,23 +854,34 @@ export async function test({ rules }) {
       baseDir: sandbox,
       outDir: partialExOut,
       dataDir: isolatedDataDir,
-      env: {},
+      env: { FAST_KEY_PROXY: proxy1.proxyUrl },
       allowWindowsRegistry: false
     });
     assert.equal(partialEx.completedItems, 2);
     assert.equal(partialEx.errorCount, 1);
+    assert.equal(partialEx.cleanupSuggestions?.length, 1);
+    assert.equal(partialEx.cleanupSuggestions[0].providerId, 'fast-cloud');
+    assert.equal(partialEx.cleanupSuggestions[0].reason, 'ALL_SLOTS_EXHAUSTED');
 
     const mixedSlots = resolveProviderSlots(loaded.manifest, {
-      env: { TEAM_KEY: 'sk-primary-123456', TEAM_KEY_1: 'sk-second-654321' },
+      env: {
+        TEAM_KEY: 'sk-primary-123456',
+        TEAM_KEY_1: 'sk-second-654321',
+        TEAM_KEY_ALPHA: 'sk-member-alpha-999888',
+        TEAM_KEY_ALPHA_PROXY: 'http://127.0.0.1:18004'
+      },
       proxyUrls: ['http://127.0.0.1:18001', 'http://127.0.0.1:18002', 'http://127.0.0.1:18003'],
       allowWindowsRegistry: false
     });
     assert.deepEqual(
       mixedSlots.slots.map(s => s.slotId),
-      ['hackathon-cloud-slot-1', 'hackathon-cloud-slot-2', 'hackathon-cloud-slot-3']
+      ['hackathon-cloud-slot-1', 'hackathon-cloud-slot-2', 'hackathon-cloud-slot-3', 'hackathon-cloud-slot-4']
     );
     assert.equal(mixedSlots.slots[1].proxyUrl, 'http://127.0.0.1:18002');
     assert.equal(mixedSlots.slots[2].proxyUrl, 'http://127.0.0.1:18003');
+    assert.equal(mixedSlots.slots[3].label, 'TEAM_KEY_ALPHA');
+    assert.equal(mixedSlots.slots[3].sourceTag, 'ALPHA');
+    assert.equal(mixedSlots.slots[3].proxyUrl, 'http://127.0.0.1:18004');
 
     assert.throws(() => planFleetIsolation([
       { slotId: 'dup', providerId: 'aiping', proxyUrl: null },
@@ -644,6 +959,47 @@ export async function test({ rules }) {
       allowWindowsRegistry: false
     });
     assert.equal('max_tokens' in api.received[0].body, false, 'Default auto maxTokens must omit artificial low cap when supported');
+    assert.deepEqual(FRONTIER_CONTEXT_LADDER_K, [128, 256, 512, 1024]);
+    const ctxCal = await calibrateProvider({
+      providerId: 'hackathon-cloud',
+      mode: 'gentle',
+      model: 'Qwen3-32B',
+      probeContext: true,
+      contextLadderK: [128, 256],
+      writeBack: false,
+      dataDir: isolatedDataDir,
+      envFile: envPath,
+      env: {},
+      allowWindowsRegistry: false
+    });
+    assert.equal(ctxCal.ok, true);
+    assert.equal(ctxCal.calibratedLimits.contextProbeSteps[0].targetK, 128);
+    assert.ok(ctxCal.calibratedLimits.verifiedMaxInputTokens >= 12);
+
+    // Verify native SSE streaming collection (stream: true + usage assembly)
+    const sseOut = join(sandbox, 'run-sse');
+    const sseRes = await runFleetBatch({
+      manifest: {
+        jobName: 'sse-stream-test',
+        providerId: 'hackathon-cloud',
+        stream: true,
+        minJitterMs: 5,
+        maxJitterMs: 10,
+        slots: [{ id: 'sse-1', envVar: 'TEAM_KEY_1', envFile: envPath }],
+        model: 'Qwen3-32B',
+        items: [{ custom_id: 'sse-item-1', inputText: 'stream check' }]
+      },
+      baseDir: sandbox,
+      outDir: sseOut,
+      dataDir: isolatedDataDir,
+      env: {},
+      allowWindowsRegistry: false
+    });
+    assert.equal(sseRes.completedItems, 1);
+    const sseRow = readJsonl(join(sseOut, 'results.jsonl'))[0];
+    assert.equal(sseRow.content, 'stream:Qwen3-32B');
+    assert.equal(sseRow.usage.total_tokens, 24);
+    assert.equal(sseRow.streamed, true);
     checks.push('provider-calibration-and-full-output-auto');
 
     // 8. AIMD unit transition + recipe scaffold + ASC offline steps

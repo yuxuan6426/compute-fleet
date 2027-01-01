@@ -13,15 +13,14 @@
    - `.env.example`：密钥与多槽位代理变量模板（真实密钥放在独立 `.env` 文件或 Windows 环境变量中，永不写入 `provider.json` 或 Git）；
    - `scripts/` 与可选 `adapter.mjs`：该平台专属的余额解析或请求体扩展钩子。
 
-## 凭据加载优先级
+## 凭据加载与多 Key 特征后缀自动发现
 
-单个槽位的密钥按以下顺序解析：
-1. 显式传入的 `--env-file` 或平台/槽位指定的 `envFile`；
-2. 当前进程环境变量 `process.env`；
-3. Windows 用户级注册表环境变量 `HKCU\Environment`。
+1. **凭据优先级**：显式 `--env-file` / 平台 `envFile` → 当前进程 `process.env` → Windows 用户注册表 `HKCU\Environment`。
+2. **多 Key 命名自动发现**：除基础变量（如 `MY_CLOUD_API_KEY`）和数字编号（`_1`、`_2`）外，自动发现任意带来源特征后缀的同批次 Key（如 `MY_CLOUD_API_KEY_TEAM_A`、`MY_CLOUD_API_KEY_TEAM_B`），自动排除 `*_PROXY` / `*_URL` 等辅助后缀并将特征后缀记录为 `sourceTag`（对应独立代理变量名自动匹配 `<KEY_VAR>_PROXY`，如 `MY_CLOUD_API_KEY_TEAM_A_PROXY`），实时读取 `HKCU\Environment` 无需重启终端。
 
 ## 新平台入驻校准与全量输出释放
 
-1. **入驻必校准**：新平台接入后执行 `cli.mjs onboard ... --verify` 或 `cli.mjs calibrate --provider <id>`（默认 `gentle`，可选 `--mode stress` 阶梯探顶并发并在首遇 429 立即收敛），自动实测延迟、可接受的最高 `max_tokens` 阶梯（优先探测省略 `max_tokens` → `32768` → `16384` → `8192` → `4096`）、`json_object` 支持度并与文档口径核对后自动回写该平台的 `provider.json`（`calibratedLimits`）与 `okf.md`。
-2. **默认跑满模型输出上限（`maxTokens: "auto"`）**：批处理与全部内置配方默认不设 `1024` 类低上限，优先采用平台校准口径（支持省略时直接省略 `max_tokens` 释放模型原生输出上限，否则自动抬升至校准最大值），避免长推理/长文生成被截断；仅在用户显式指定数值时才收紧。
+1. **入驻必校准**：新平台接入后执行 `cli.mjs onboard ... --verify` 或 `cli.mjs calibrate --provider <id>`（默认 `gentle`，可选 `--mode stress` 阶梯探顶并发 `2 → 4 → 8 → 16` 并在首遇 429 立即收敛，追加 `--probe-context` 执行前沿上下文窗口探测），自动实测延迟、可接受的最高 `max_tokens` 阶梯（优先探测省略 `max_tokens` → `131072` → `65536` → `32768` → `16384` → `8192`）、`json_object` 支持度并与文档口径核对后自动回写该平台的 `provider.json`（`calibratedLimits`）与 `okf.md`。
+2. **前沿上下文探测起点铁律（`128K → 1M`）**：前沿模型普遍原生支持 `256K–512K` 乃至 `1M` 上下文，`calibrate --probe-context` 的输入窗口探针起点固定从 **`128K`** 起跳，按 **`128K → 256K → 512K → 1M`**（1M 通过时再补一针超界探测解析服务端精确 `input token limit` / `max_model_len`）直接测到 1M，绝不在 16K/32K/64K 低档浪费试探轮次。
+3. **默认跑满模型输出上限（`maxTokens: "auto"`）**：批处理与全部内置配方默认不设 `1024` 类低上限，优先采用平台校准口径（支持省略时直接省略 `max_tokens` 释放模型原生输出上限，否则自动抬升至校准最大值），避免长推理/长文生成被截断；仅在用户显式指定数值时才收紧。
 
