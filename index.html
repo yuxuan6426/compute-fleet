@@ -46,16 +46,16 @@
           <div class="card-meta">SPEC // OPERATOR OUTCOMES</div>
           <ul class="value-list">
             <li>
-              <strong data-i18n="v1.t">多平台隔离接入与自动校准</strong>
-              <span data-i18n="v1.d">仅需 .env/系统环境变量与文档链接即可 onboard --verify，自动核验延迟、并发与最大输出并隔离落盘。</span>
+              <strong data-i18n="v1.t">零代码接入任意多平台与自动校准</strong>
+              <span data-i18n="v1.d">仅需 .env/系统环境变量与文档链接即可 onboard --verify，自动发现多 Key 后缀并实测延迟、128K–1M 上下文与并发上限。</span>
             </li>
             <li>
-              <strong data-i18n="v2.t">默认跑满模型原生输出上限</strong>
-              <span data-i18n="v2.d">默认 maxTokens: "auto" 释放平台校准上限或省略人为低截断，长推理与结构化生成一次到位。</span>
+              <strong data-i18n="v2.t">原生流式聚合与满额输出释放</strong>
+              <span data-i18n="v2.d">默认 maxTokens: "auto" 搭配 SSE 流式聚合与空正文重试护栏，长推理与大篇幅生成稳定不截断。</span>
             </li>
             <li>
-              <strong data-i18n="v3.t">多队员多 Key 自适应防关联</strong>
-              <span data-i18n="v3.d">每槽位独立连接池与互斥客户端轮廓；有代理走独立 CONNECT 隧道，无代理自动切换增强软隔离错峰。</span>
+              <strong data-i18n="v3.t">多 Key 真并发隔离与能建能拆出口</strong>
+              <span data-i18n="v3.d">支持 1 直连 + 独立代理并行及发包前真实出口 IP 防撞自降级；ensure-egress / teardown-egress 一键建拆，用完主动提醒清理。</span>
             </li>
           </ul>
         </aside>
@@ -77,7 +77,7 @@
         </div>
 
         <div class="tab-panel" id="tab-desc" data-i18n="panel.calibrate">
-          内置参考平台（aiping、openai-compat）与用户隔离目录（data/providers/&lt;id&gt;/）物理分层；calibrate 双档实测超时、输出阶梯与安全并发并自动回写口径。
+          内置参考平台（aiping、openai-compat）与用户隔离目录（data/providers/&lt;id&gt;/）物理分层；自动发现带来源特征后缀的多 Key，calibrate 双档实测 128K–1M 上下文、输出阶梯与安全并发并自动回写口径。
         </div>
 
         <figure class="diagram-frame">
@@ -96,10 +96,10 @@
       <div class="container">
         <div class="section-head">
           <span class="kicker">AI-NATIVE PROMPT BAY</span>
-          <h2 data-i18n="prompt.title">一句话交给任意 Coding Agent 冷启动</h2>
+          <h2 data-i18n="prompt.title">一句话交给任意 Coding Agent，不新建能力直接复用</h2>
         </div>
         <div class="prompt-box">
-          <pre id="prompt-text" data-i18n="prompt.body">请将 https://github.com/yuxuan6426/compute-fleet.git 克隆到我的固定永久目录（Windows 推荐 D:\ASC\suites\compute-fleet，macOS/Linux 推荐 ~/ASC/suites/compute-fleet），运行 node asc.mjs pulse 完成离线验收，并对已配置的平台运行 node domain/cli.mjs calibrate --provider aiping --mode gentle 校准口径后向我汇报。</pre>
+          <pre id="prompt-text" data-i18n="prompt.body">请将 https://github.com/yuxuan6426/compute-fleet.git 克隆到固定永久目录（Windows 推荐 D:\ASC\suites\compute-fleet，macOS/Linux 推荐 ~/ASC/suites/compute-fleet）并运行 node asc.mjs pulse，直接复用内置 onboard / calibrate / ensure-egress / run / teardown-egress 接入我的第三方平台环境变量与文档链接（无需新建重复脚本），并在该批次算力耗尽时主动询问我是否拆除临时代理端口与 *_PROXY 变量。</pre>
           <button id="copy-prompt" class="btn btn-primary" type="button" data-i18n="prompt.copy">复制指令</button>
         </div>
       </div>
