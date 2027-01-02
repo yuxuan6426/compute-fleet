@@ -51,16 +51,31 @@ export function parseClashControllerConfig(clashDir) {
   return { baseUrl: baseUrl.replace(/\/$/, ''), secret };
 }
 
-export function parseListenersFromYaml(yamlText) {
-  const lines = String(yamlText || '').split(/\r?\n/);
+function findListenersBlockBounds(lines) {
   const startIdx = lines.findIndex(l => /^listeners:\s*(#.*)?$/.test(l));
-  if (startIdx < 0) return [];
-  const entries = [];
-  let current = null;
+  if (startIdx < 0) return { startIdx: -1, endIdx: -1 };
+  let endIdx = lines.length;
   for (let i = startIdx + 1; i < lines.length; i += 1) {
     const line = lines[i];
     if (line.trim() === '' || /^\s*#/.test(line)) continue;
-    if (!/^\s/.test(line)) break;
+    // YAML 1.2 allows 0-indented block sequence items ("- name: ...") directly under a mapping key
+    if (!/^\s/.test(line) && !/^-(?:\s|$)/.test(line)) {
+      endIdx = i;
+      break;
+    }
+  }
+  return { startIdx, endIdx };
+}
+
+export function parseListenersFromYaml(yamlText) {
+  const lines = String(yamlText || '').split(/\r?\n/);
+  const { startIdx, endIdx } = findListenersBlockBounds(lines);
+  if (startIdx < 0) return [];
+  const entries = [];
+  let current = null;
+  for (let i = startIdx + 1; i < endIdx; i += 1) {
+    const line = lines[i];
+    if (line.trim() === '' || /^\s*#/.test(line)) continue;
     const itemStart = line.match(/^\s*-\s+([A-Za-z0-9_-]+):\s*(.*)$/);
     if (itemStart) {
       if (current) entries.push(current);
@@ -122,19 +137,10 @@ export function upsertListenersInYaml(yamlText, newListeners) {
 
   const block = formatListenersBlock(merged);
   const lines = String(yamlText || '').split(/\r?\n/);
-  const startIdx = lines.findIndex(l => /^listeners:\s*(#.*)?$/.test(l));
+  const { startIdx, endIdx } = findListenersBlockBounds(lines);
   if (startIdx < 0) {
     const base = String(yamlText || '').replace(/\s*$/, '');
     return `${base}${base ? '\n\n' : ''}${block}\n`;
-  }
-  let endIdx = lines.length;
-  for (let i = startIdx + 1; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (line.trim() === '' || /^\s*#/.test(line)) continue;
-    if (!/^\s/.test(line)) {
-      endIdx = i;
-      break;
-    }
   }
   const before = lines.slice(0, startIdx);
   const after = lines.slice(endIdx);
@@ -194,18 +200,9 @@ export function removeListenersFromYaml(yamlText, { names = [], ports = [], prov
   }
 
   const lines = String(yamlText || '').split(/\r?\n/);
-  const startIdx = lines.findIndex(l => /^listeners:\s*(#.*)?$/.test(l));
+  const { startIdx, endIdx } = findListenersBlockBounds(lines);
   if (startIdx < 0) {
     return { text: String(yamlText || ''), removed: [], kept };
-  }
-  let endIdx = lines.length;
-  for (let i = startIdx + 1; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (line.trim() === '' || /^\s*#/.test(line)) continue;
-    if (!/^\s/.test(line)) {
-      endIdx = i;
-      break;
-    }
   }
   const before = lines.slice(0, startIdx);
   const after = lines.slice(endIdx);
@@ -508,8 +505,15 @@ export async function ensureClashEgress({
   const runtimePath = join(resolvedClashDir, 'clash-verge.yaml');
   const mergeText = existsSync(mergePath) ? readFileSync(mergePath, 'utf8') : '';
   const runtimeText = existsSync(runtimePath) ? readFileSync(runtimePath, 'utf8') : '';
-  const existingListeners = parseListenersFromYaml(runtimeText || mergeText);
+  const existingListeners = [
+    ...parseListenersFromYaml(mergeText),
+    ...parseListenersFromYaml(runtimeText)
+  ];
   const usedPorts = new Set(existingListeners.map(l => l.port).filter(Boolean));
+  for (const s of slots) {
+    const p = parseLoopbackPort(s.proxyUrl);
+    if (p) usedPorts.add(p);
+  }
   const usedNodes = new Set(existingListeners.map(l => l.proxy).filter(Boolean));
 
   const healthyNodes = await discoverHealthyClashNodes(controller, { timeoutMs });

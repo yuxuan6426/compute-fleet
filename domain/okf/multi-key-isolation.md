@@ -21,6 +21,7 @@
 
 1. **避免直接复用 Clash Verge 默认 `7897` 规则端口**：当代理客户端处于 `rule` + `TUN` 模式时，访问国内域名（含国内 API 网关或 `myip.ipip.net`）会命中 `GEOIP,CN,DIRECT`，导致「直连」与「走 `7897`」实际共享同一个本机宽带出口 IP。
 2. **使用独立固定节点监听端口绕过规则分流**：通过 `node <suite>/domain/cli.mjs ensure-egress --provider <id> --persist-env` 自动探测本机 Clash Verge（Mihomo）健康节点，在 `profiles/Merge.yaml` 中为额外 Key 槽位分配 `7898`、`7899`… 本地 `mixed` 端口并强制绑定互异的海外节点（`proxy: "<NODE>"`），无损热重载（保留原有 `TUN` 与 `7897`）并持久化 `<KEY_VAR>_PROXY` 环境变量。
+   - **0 缩进 YAML 块序列与双文件端口合并铁律**：Clash Verge 生成的运行时 `clash-verge.yaml` 会将 `listeners:` 下的列表项序列化为合法的 YAML 1.2 **0 缩进块序列**（`- name:` 位于第 0 列，紧随其后才是 `proxies:`）。解析、增补与拆除 `listeners:` 时必须把行首 `-(?:\s|$)` 识别为序列延续而非区块结束，并且联合读取 `Merge.yaml`、`clash-verge.yaml` 与现有槽位 `proxyUrl` 中的全部已占端口与节点，避免出现混合缩进导致 Mihomo `HTTP 400 (yaml: did not find expected key)` 或误覆写既有 `7898` 端口。
 3. **运行时兜底自防**：无论是否先跑 `probe`，`runFleetBatch` 在多槽位并行启动前都会自动并行探测各槽位真实出口 IP；一旦检出撞 IP，`auto` 模式立即自动降级为 `shared-soft-isolated`（并发压至 1 + 串行错峰 + 短连接），`strict-proxy` 模式在发包前直接硬拦截。
 
 ## 临时出口生命周期：「能建能拆」与主动提醒规范

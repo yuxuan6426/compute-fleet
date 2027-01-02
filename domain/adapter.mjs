@@ -572,6 +572,44 @@ export async function test({ rules }) {
     assert.equal(parsedListeners[1].port, 7899);
     assert.ok(withTwo.includes('mixed-port: 7897'));
 
+    // 5d-2. 0-indent YAML sequence regression (Clash Verge generated clash-verge.yaml format)
+    const zeroIndentRuntime = [
+      'mode: rule',
+      'mixed-port: 7897',
+      'listeners:',
+      '- name: my-cloud-key2',
+      '  type: mixed',
+      '  port: 7898',
+      '  listen: 127.0.0.1',
+      '  proxy: "Node-A"',
+      '- name: my-cloud-key3',
+      '  type: mixed',
+      '  port: 7899',
+      '  listen: 127.0.0.1',
+      '  proxy: "Node-B"',
+      'proxies:',
+      '- name: Node-A',
+      '  type: vless',
+      ''
+    ].join('\n');
+    const parsedZero = parseListenersFromYaml(zeroIndentRuntime);
+    assert.equal(parsedZero.length, 2, 'Must parse 0-indented YAML block sequence items under listeners:');
+    assert.deepEqual(parsedZero.map(x => x.port), [7898, 7899]);
+    const upsertedZero = upsertListenersInYaml(zeroIndentRuntime, [
+      { name: 'my-cloud-key4', type: 'mixed', port: 7900, listen: '127.0.0.1', proxy: 'Node-C' }
+    ]);
+    const parsedAfterZero = parseListenersFromYaml(upsertedZero);
+    assert.equal(parsedAfterZero.length, 3, 'Upserting into 0-indent YAML must preserve existing listeners and add new one');
+    assert.deepEqual(parsedAfterZero.map(x => x.port), [7898, 7899, 7900]);
+    assert.ok(upsertedZero.includes('\nproxies:\n- name: Node-A'), 'Following top-level proxies: block must stay intact');
+    const listenersSlice = upsertedZero.slice(upsertedZero.indexOf('listeners:'), upsertedZero.indexOf('\nproxies:'));
+    assert.ok(!/\n- name:/.test(listenersSlice), 'Must never emit mixed-indent listeners sequence');
+    const removedZero = removeListenersFromYaml(zeroIndentRuntime, { names: ['my-cloud-key2'] });
+    assert.equal(removedZero.removed.length, 1);
+    assert.equal(removedZero.kept.length, 1);
+    assert.equal(parseListenersFromYaml(removedZero.text)[0].port, 7899);
+    assert.ok(removedZero.text.includes('\nproxies:\n- name: Node-A'));
+
     // 5e. Symmetric teardown-egress (YAML removal + Mihomo reload + env removal) & proactive cleanupSuggestions
     const removedOne = removeListenersFromYaml(withTwo, { names: ['my-cloud-key2'] });
     assert.equal(removedOne.removed.length, 1);

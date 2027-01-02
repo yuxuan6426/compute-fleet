@@ -26,7 +26,7 @@
 - **告别单对话低并发瓶颈**：把成百上千条批处理任务从主 Agent 上下文剥离，直接进入非队头阻塞的跨平台并发管线，主对话零污染。
 - **一个套件接入任意多平台，且物理隔离**：内置首发参考平台 `aiping` 与通用 `openai-compat`；新增任意第三方平台仅需 `.env` 文件或系统环境变量加开发文档链接，通过 `onboard --verify` 自动落盘至各自隔离的 `data/providers/<id>/`（独立配置、专属脚本与平台经验），并自动发现带数字或来源特征后缀的同批次多 Key（如 `MY_CLOUD_API_KEY_TEAM_A`）。
 - **入驻自动校准并默认跑满模型输出与上下文能力**：`calibrate` 实测真实延迟、最大可接受 `max_tokens` 阶梯、前沿上下文窗口（`128K → 256K → 512K → 1M`）、JSON 模式与可选并发阶梯并自动回写口径；批处理默认 `maxTokens: "auto"` 并支持原生 SSE 流式聚合与空正文重试护栏，彻底避免长推理模型被提前截断或空闲断连。
-- **多队员多 Key 真并发隔离、运行时防撞 IP 与「能建能拆」生命周期**：每槽位独立 HTTP/TLS 连接池与 8 套互斥客户端轮廓；支持「全代理互异」与「1 直连 + 独立固定节点代理」并行，并在启动前自动并发核验各槽位真实出口 IP（防规则模式隐蔽撞 IP，`auto` 自动降级串行软隔离、`strict-proxy` 发包前硬拦截）。提供对称命令 `ensure-egress` / `teardown-egress` 一键无损分配与拆除本地独立代理端口及 `*_PROXY` 环境变量，并在全部 Key 耗尽或无活跃 Key 时自动输出拆卸提醒。
+- **多队员多 Key 真并发隔离、运行时防撞 IP 与「能建能拆」生命周期**：每槽位独立 HTTP/TLS 连接池与 8 套互斥客户端轮廓；支持「全代理互异」与「1 直连 + 独立固定节点代理」并行，并在启动前自动并发核验各槽位真实出口 IP（防规则模式隐蔽撞 IP，`auto` 自动降级串行软隔离、`strict-proxy` 发包前硬拦截）。提供对称命令 `ensure-egress` / `teardown-egress` 一键无损分配与拆除本地独立代理端口及 `*_PROXY` 环境变量（原生兼容 Clash Verge 0 缩进 YAML 块序列并联合去重双配置文件端口），并在全部 Key 耗尽或无活跃 Key 时自动输出拆卸提醒。
 
 ## 系统架构蓝图
 
@@ -55,6 +55,14 @@
 1. 确认本机已安装 Node.js 24+ 与 Git；严禁克隆到临时目录或相对目录，请确认固定永久目录（Windows 推荐 D:\ASC\suites\compute-fleet，macOS/Linux 推荐 ~/ASC/suites/compute-fleet）后执行 git clone 并运行 node asc.mjs pulse 完成离线自检。
 2. 直接复用内置 CLI 接入我提供的任意平台（env 变量/.env + 文档链接）：运行 onboard --verify 与 calibrate（支持 --probe-context 从 128K 测至 1M）核验并发、上下文与输出上限并隔离落盘。
 3. 若我有同平台多把 Key，先运行 probe 检查真实出口 IP；如需并行多出口，用 ensure-egress --provider <id> --persist-env 分配独立固定节点端口；后续该批次算力全部耗尽或不再复用时，主动询问我是否运行 teardown-egress --provider <id> 拆除临时端口与 *_PROXY 变量。
+```
+
+### AI-Native 一句话原地更新套件（已安装用户免卸载重装）
+
+如果本机已经安装过 `compute-fleet`，直接把下面这句话发给你的 Coding Agent，即可原地拉取最新修复与规则，完整保留 `data/` 平台档案、`.env`、租约文件与宿主轻链接，无需卸载重装：
+
+```text
+请帮我原地更新本机已安装的 Compute Fleet 套件（严禁卸载重装，保留 data/、.env 与 .local/ 本地配置）：先定位已有套件目录（如 D:\ASC\suites\compute-fleet 或 ~/ASC/suites/compute-fleet），执行 git pull --ff-only 拉取 https://github.com/yuxuan6426/compute-fleet.git 最新提交，再依次运行 node asc.mjs pulse 与 node asc.mjs audit 复核宿主绑定与全部验收测试。
 ```
 
 ## 快速上手 CLI

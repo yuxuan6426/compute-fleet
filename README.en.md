@@ -26,7 +26,7 @@
 - **Escape Single-Turn Harness Bottlenecks**: Move hundreds of items out of interactive context into a non-head-of-line-blocking cross-provider queue while keeping the main agent conversation clean.
 - **Multi-Provider Isolation Inside One Cell**: Ships with reference adapters (`aiping` and generic `openai-compat`). Onboard any new third-party API using an `.env` file or OS env var plus its developer docs URL — isolated config, custom scripts, and platform notes stay separated under `data/providers/<id>/`, with automatic discovery for numbered or tagged multi-key suffixes (such as `MY_CLOUD_API_KEY_TEAM_A`).
 - **Live Calibration & Full-Output / Frontier Context Support**: `calibrate` verifies real latency, highest accepted `max_tokens` ladder, frontier input context (`128K → 256K → 512K → 1M`), JSON mode, and optional step-up concurrency ceilings, persisting calibrated limits back into the provider profile. Batch execution defaults to `maxTokens: "auto"` with native SSE stream assembly and empty-content retry guards so long reasoning responses stay unclipped.
-- **Adaptive Multi-Key Isolation, Real Egress IP Guard & Symmetric Build/Teardown**: Every key slot gets an isolated HTTP/TLS connection pool and a mutually exclusive client profile. Supports both all-distinct proxies and mixed `1 direct + distinct proxy listeners` parallel execution, with preflight real egress IP deduplication before dispatching requests (`auto` auto-downgrades collisions to serialized soft-isolation; `strict-proxy` aborts before spend). Pair `ensure-egress` and `teardown-egress` to provision and cleanly dismantle temporary local proxy ports and `*_PROXY` env vars, with automatic cleanup reminders once all slots are exhausted.
+- **Adaptive Multi-Key Isolation, Real Egress IP Guard & Symmetric Build/Teardown**: Every key slot gets an isolated HTTP/TLS connection pool and a mutually exclusive client profile. Supports both all-distinct proxies and mixed `1 direct + distinct proxy listeners` parallel execution, with preflight real egress IP deduplication before dispatching requests (`auto` auto-downgrades collisions to serialized soft-isolation; `strict-proxy` aborts before spend). Pair `ensure-egress` and `teardown-egress` to provision and cleanly dismantle temporary local proxy ports and `*_PROXY` env vars (supporting YAML 1.2 0-indented block sequences and dual-file port deduplication), with automatic cleanup reminders once all slots are exhausted.
 
 ## System Architecture
 
@@ -55,6 +55,14 @@ Please install and directly reuse Compute Fleet (https://github.com/yuxuan6426/c
 1. Verify Node.js 24+ and Git are available. Never clone into temporary folders or relative outputs/ directories; confirm a permanent root path (Windows: D:\ASC\suites\compute-fleet, macOS/Linux: ~/ASC/suites/compute-fleet), clone the repo, and run node asc.mjs pulse.
 2. Reuse the built-in CLI to onboard any platform I provide (env var/.env + docs URL) via onboard --verify and calibrate (supports --probe-context from 128K to 1M) so limits are verified and persisted cleanly.
 3. If I provide multiple keys on the same platform, run probe to verify distinct real egress IPs, use ensure-egress --provider <id> --persist-env when dedicated local listeners are needed, and proactively ask me whether to run teardown-egress --provider <id> once credits are exhausted or no longer needed.
+```
+
+### AI-Native One-Sentence In-Place Upgrade (No Uninstall / Reinstall)
+
+Already installed `compute-fleet` locally? Send this single prompt to your Coding Agent to pull the latest fixes in-place while preserving `data/`, `.env`, egress leases, and host bindings:
+
+```text
+Update my locally installed Compute Fleet suite in-place without uninstalling or touching data/, .env, or .local/ files: locate the existing suite directory (e.g. ~/ASC/suites/compute-fleet or D:\ASC\suites\compute-fleet), run git pull --ff-only from https://github.com/yuxuan6426/compute-fleet.git, then run node asc.mjs pulse and node asc.mjs audit to verify host bindings and all acceptance tests.
 ```
 
 ## CLI Quick Reference
