@@ -23,9 +23,9 @@
 2. **使用独立固定节点监听端口绕过规则分流**：通过 `node <suite>/domain/cli.mjs ensure-egress --provider <id> --persist-env` 自动探测本机 Clash Verge（Mihomo）健康节点，在 `profiles/Merge.yaml` 中为额外 Key 槽位分配 `7898`、`7899`… 本地 `mixed` 端口并强制绑定互异的海外节点（`proxy: "<NODE>"`），无损热重载（保留原有 `TUN` 与 `7897`）并持久化 `<KEY_VAR>_PROXY` 环境变量。
    - **0 缩进 YAML 块序列与双文件端口合并铁律**：Clash Verge 生成的运行时 `clash-verge.yaml` 会将 `listeners:` 下的列表项序列化为合法的 YAML 1.2 **0 缩进块序列**（`- name:` 位于第 0 列，紧随其后才是 `proxies:`）。解析、增补与拆除 `listeners:` 时必须把行首 `-(?:\s|$)` 识别为序列延续而非区块结束，并且联合读取 `Merge.yaml`、`clash-verge.yaml` 与现有槽位 `proxyUrl` 中的全部已占端口与节点，避免出现混合缩进导致 Mihomo `HTTP 400 (yaml: did not find expected key)` 或误覆写既有 `7898` 端口。
 3. **运行时兜底自防**：无论是否先跑 `probe`，`runFleetBatch` 在多槽位并行启动前都会自动并行探测各槽位真实出口 IP；一旦检出撞 IP，`auto` 模式立即自动降级为 `shared-soft-isolated`（并发压至 1 + 串行错峰 + 短连接），`strict-proxy` 模式在发包前直接硬拦截。
-4. **代理订阅更新与节点出口 IP 漂移自愈**：
-   - 订阅刷新导致 Mihomo 短暂重置套接字/TLS 时，`engine.mjs` 对瞬断错误（`before secure TLS`、`ECONNRESET`、`Proxy CONNECT failed`、`Proxy unreachable`）采用指数退避（覆盖 ~15–20s 重载窗口），且在单槽位代理连续失效时自动将该条目重排故障转移至健康兄弟槽位并输出 `ensure-egress` 修复提示；
-   - 订阅更新后若某节点掉线或不同节点名收敛到同一真实出口 IP，直接重跑 `ensure-egress --provider <id>` 会**原地复用该槽位既有端口与监听器名**（不改动运行中进程的端口和环境变量），热重载后若实测仍撞 IP 会自动轮换下一健康候选节点（最多 3 轮）直至全部出口 IP 互异。
+4. **代理订阅更新与节点出口 IP 漂移全自动自愈（零手动干预）**：
+   - **启动前自动自愈**：`runFleetBatch` 发包前核验真实出口 IP 时，若检测到任意代理槽位掉线或同平台多槽位因订阅更新撞 IP，在降级/拦截前会**自动触发 `ensureClashEgress`** 原地重绑既有端口并热重载 Mihomo，随后复测真实出口 IP；自愈成功即保持全速并发零降级（记录 `egressAudit.autoHealed: true`）；
+   - **运行中瞬断自动自愈 + 故障转移**：运行期间遇到订阅刷新重置套接字/TLS 或节点掉线（`before secure TLS`、`ECONNRESET`、`ECONNREFUSED`、`Proxy CONNECT failed`、`Proxy unreachable`），`engine.mjs` 先按指数退避（默认 `3s → 6s → 12s`）撑过重载窗口；若代理槽位仍不通，**自动触发带 60s 防抖锁的 `ensureClashEgress` 原地重绑同一端口**（并自动轮换最多 3 轮候选节点消除同 IP 碰撞），自愈后自动把该条目重新入队零丢单；若运行环境非 Clash 无法自动重绑，则自动故障转移到健康兄弟槽位。
 
 ## 临时出口生命周期：「能建能拆」与主动提醒规范
 

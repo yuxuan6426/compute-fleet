@@ -814,6 +814,90 @@ export async function test({ rules }) {
       await new Promise(r => mockClashHealth.close(r));
     }
 
+    // 5g. Automatic self-healing inside runFleetBatch (no manual ensure-egress needed):
+    //     (a) Preflight IP collision auto-heals in-flight and preserves parallel concurrency;
+    //     (b) Mid-run proxy disconnect triggers debounced auto-heal + zero-drop item requeue.
+    let healedCollision = false;
+    let preflightHealCalls = 0;
+    let healedProbeSeq = 0;
+    const preflightHealRes = await runFleetBatch({
+      manifest: {
+        jobName: 'preflight-auto-heal',
+        providerId: 'hackathon-cloud',
+        minJitterMs: 5,
+        maxJitterMs: 10,
+        perKeyConcurrency: 2,
+        slots: [
+          { id: 'ah-direct', apiKey: 'sk-ah-1-123456' },
+          { id: 'ah-proxy', apiKey: 'sk-ah-2-654321', proxyUrl: proxy2.proxyUrl }
+        ],
+        model: 'Qwen3-32B',
+        items: [{ custom_id: 'ah-1', inputText: 'preflight heal check' }]
+      },
+      baseDir: sandbox,
+      outDir: join(sandbox, 'run-preflight-auto-heal'),
+      dataDir: isolatedDataDir,
+      verifyEgressIp: true,
+      egressCheckUrl: `${api.baseUrl}/egress-ip`,
+      fetchImplOverride: async (url, init) => {
+        if (String(url).endsWith('/egress-ip')) {
+          const ip = healedCollision ? `203.0.113.${10 + (++healedProbeSeq)}` : '203.0.113.10';
+          return { ok: true, status: 200, headers: { get: () => 'application/json' }, async text() { return JSON.stringify({ ip }); } };
+        }
+        return fetch(url, init);
+      },
+      autoHealFn: async () => {
+        preflightHealCalls += 1;
+        healedCollision = true;
+        return { ok: true, changed: true, distinctVerified: true };
+      },
+      env: {},
+      allowWindowsRegistry: false
+    });
+    assert.equal(preflightHealCalls, 1, 'Preflight collision must automatically invoke auto-heal once');
+    assert.equal(preflightHealRes.status, 'completed');
+    assert.equal(preflightHealRes.egressAudit?.autoHealed, true);
+    assert.equal(preflightHealRes.egressAudit?.downgraded, false);
+    assert.equal(preflightHealRes.egressAutoHeals?.length, 1);
+
+    let midRunHealed = false;
+    let midRunHealCalls = 0;
+    const midRunHealRes = await runFleetBatch({
+      manifest: {
+        jobName: 'midrun-auto-heal',
+        providerId: 'hackathon-cloud',
+        minJitterMs: 5,
+        maxJitterMs: 10,
+        slots: [
+          { id: 'mid-proxy', apiKey: 'sk-mid-123456', proxyUrl: proxy2.proxyUrl }
+        ],
+        model: 'Qwen3-32B',
+        items: [{ custom_id: 'mid-1', inputText: 'mid-run heal check' }]
+      },
+      baseDir: sandbox,
+      outDir: join(sandbox, 'run-midrun-auto-heal'),
+      dataDir: isolatedDataDir,
+      rules: { fast: { aimdCooldownMs: 500 } },
+      maxRetries: 1,
+      verifyEgressIp: false,
+      fetchImplOverride: async (url, init) => {
+        if (!midRunHealed) throw new Error('Proxy unreachable (http://127.0.0.1:7898): connect ECONNREFUSED');
+        return fetch(url, init);
+      },
+      autoHealFn: async () => {
+        midRunHealCalls += 1;
+        midRunHealed = true;
+        return { ok: true, changed: true, distinctVerified: true };
+      },
+      env: {},
+      allowWindowsRegistry: false
+    });
+    assert.equal(midRunHealCalls, 1, 'Mid-run proxy disconnect must automatically invoke auto-heal');
+    assert.equal(midRunHealRes.status, 'completed');
+    assert.equal(midRunHealRes.completedItems, 1);
+    assert.equal(midRunHealRes.errorCount, 0);
+    assert.equal(midRunHealRes.egressAutoHeals?.[0]?.reason, 'runtime-proxy-disconnect');
+
     checks.push('distinct-proxy-tunnel-and-runtime-egress-guard');
 
     // 6. Soft-isolation serialized sibling execution + AIMD 429 recovery + 402 slot failover + resumable JSONL

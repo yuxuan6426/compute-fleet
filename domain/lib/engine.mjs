@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { redactSecrets } from './env.mjs';
-import { buildEgressCleanupSuggestion } from './clash-egress.mjs';
+import { buildEgressCleanupSuggestion, ensureClashEgress } from './clash-egress.mjs';
 import { buildProfileHeaders, randomBetween, sanitizeMessagesPaths } from './headers.mjs';
 import { planFleetIsolation } from './isolation.mjs';
 import { AimdSlotController, assertAllowedModel, PolicyViolationError, resolvePolicy } from './policy.mjs';
@@ -219,6 +219,9 @@ export async function runFleetBatch({
   maxRetries = 3,
   verifyEgressIp = 'auto',
   egressCheckUrl = null,
+  autoHealEgress = 'auto',
+  autoHealFn = null,
+  autoHealCooldownMs = 60000,
   envFile,
   envVars,
   proxyUrls,
@@ -384,6 +387,7 @@ function sanitizeManifestForPersistence(manifest) {
       controller,
       inFlight: 0,
       nextAllowedAt: 0,
+      consecutiveNetErrors: 0,
       stats: {
         requests: 0,
         succeeded: 0,
@@ -412,7 +416,68 @@ function sanitizeManifestForPersistence(manifest) {
   const preBalances = {};
   const postBalances = {};
   const runtimeWarnings = [...isolation.warnings];
+  const egressAutoHeals = [];
+  const egressHealState = new Map();
   let egressAudit = null;
+
+  async function maybeAutoHealProvider(providerId, reason) {
+    if (autoHealEgress === false) return null;
+    const providerSlots = slotRuntime.filter(s => s.providerId === providerId);
+    const hasRemoteEndpoint = providerSlots.some(s => !isLocalhostBaseUrl(s.baseUrl));
+    if (autoHealEgress === 'auto' && !autoHealFn && !hasRemoteEndpoint) return null;
+
+    let st = egressHealState.get(providerId);
+    if (!st) {
+      st = { inFlightPromise: null, lastHealAt: 0, healCount: 0 };
+      egressHealState.set(providerId, st);
+    }
+    if (st.inFlightPromise) return st.inFlightPromise;
+    const now = Date.now();
+    if (st.lastHealAt > 0 && (now - st.lastHealAt) < autoHealCooldownMs) return null;
+
+    const healExec = autoHealFn || (opts => ensureClashEgress({
+      providerId: opts.providerId,
+      dataDir,
+      persistEnv: false,
+      env,
+      allowWindowsRegistry
+    }));
+
+    st.inFlightPromise = (async () => {
+      try {
+        const res = await healExec({ providerId, reason, slots: providerSlots });
+        st.lastHealAt = Date.now();
+        st.healCount += 1;
+        const entry = {
+          providerId,
+          reason,
+          at: new Date().toISOString(),
+          ok: Boolean(res?.ok),
+          changed: Boolean(res?.changed),
+          distinctVerified: Boolean(res?.distinctVerified ?? res?.alreadyIsolated ?? res?.ok)
+        };
+        egressAutoHeals.push(entry);
+        if (entry.ok) {
+          for (const s of providerSlots) s.consecutiveNetErrors = 0;
+        }
+        return entry;
+      } catch (err) {
+        st.lastHealAt = Date.now();
+        const entry = {
+          providerId,
+          reason,
+          at: new Date().toISOString(),
+          ok: false,
+          error: redactSecrets(err.message || String(err), allSecrets)
+        };
+        egressAutoHeals.push(entry);
+        return entry;
+      } finally {
+        st.inFlightPromise = null;
+      }
+    })();
+    return st.inFlightPromise;
+  }
 
   const startedAt = Date.now();
   let runPromptTokens = 0;
@@ -433,26 +498,44 @@ function sanitizeManifestForPersistence(manifest) {
     });
 
     if (slotsToAudit.length >= 2) {
-      await Promise.all(slotsToAudit.map(async s => {
-        const probe = await probeSlotEgressIp(s, { fetchImpl: s.transport.fetchImpl, egressCheckUrl });
-        s.egressIp = probe.ip || null;
-      }));
-
-      const ipMap = new Map();
-      for (const s of slotsToAudit) {
-        if (!s.egressIp) continue;
-        const key = `${s.providerId}::${s.egressIp}`;
-        if (!ipMap.has(key)) ipMap.set(key, []);
-        ipMap.get(key).push(s.slotId);
+      async function probeAndDetectCollisions() {
+        await Promise.all(slotsToAudit.map(async s => {
+          const probe = await probeSlotEgressIp(s, { fetchImpl: s.transport.fetchImpl, egressCheckUrl });
+          s.egressIp = probe.ip || null;
+        }));
+        const ipMap = new Map();
+        const deadProviders = new Set();
+        for (const s of slotsToAudit) {
+          if (s.proxyUrl && !s.egressIp) deadProviders.add(s.providerId);
+          if (!s.egressIp) continue;
+          const key = `${s.providerId}::${s.egressIp}`;
+          if (!ipMap.has(key)) ipMap.set(key, []);
+          ipMap.get(key).push(s.slotId);
+        }
+        const cols = [];
+        const colProviders = new Set();
+        for (const [key, slotIds] of ipMap.entries()) {
+          if (slotIds.length >= 2) {
+            const [pid, ip] = key.split('::');
+            cols.push({ providerId: pid, ip, slots: slotIds });
+            colProviders.add(pid);
+          }
+        }
+        return { cols, colProviders, deadProviders };
       }
 
-      const collisions = [];
-      const collidingProviders = new Set();
-      for (const [key, slotIds] of ipMap.entries()) {
-        if (slotIds.length >= 2) {
-          const [pid, ip] = key.split('::');
-          collisions.push({ providerId: pid, ip, slots: slotIds });
-          collidingProviders.add(pid);
+      let { cols: collisions, colProviders: collidingProviders, deadProviders } = await probeAndDetectCollisions();
+      let preflightAutoHealed = false;
+      const providersToHeal = new Set([...collidingProviders, ...deadProviders]);
+      if (providersToHeal.size > 0 && autoHealEgress !== false) {
+        const healResults = await Promise.all(
+          [...providersToHeal].map(pid => maybeAutoHealProvider(pid, collidingProviders.has(pid) ? 'preflight-ip-collision' : 'preflight-dead-proxy'))
+        );
+        if (healResults.some(r => r?.ok)) {
+          ({ cols: collisions, colProviders: collidingProviders, deadProviders } = await probeAndDetectCollisions());
+          if (collisions.length === 0 && deadProviders.size === 0) {
+            preflightAutoHealed = true;
+          }
         }
       }
 
@@ -518,6 +601,7 @@ function sanitizeManifestForPersistence(manifest) {
         checked: true,
         verified: collisions.length === 0,
         downgraded: collisions.length > 0,
+        autoHealed: preflightAutoHealed,
         collisions
       };
     }
@@ -721,6 +805,7 @@ function parseSseChatCompletion(rawText, fallbackModel) {
               const totalTokens = Number(usage.total_tokens) || (promptTokens + completionTokens);
 
               slot.controller.onSuccess();
+              slot.consecutiveNetErrors = 0;
               slot.stats.succeeded += 1;
               slot.stats.promptTokens += promptTokens;
               slot.stats.completionTokens += completionTokens;
@@ -791,11 +876,16 @@ function parseSseChatCompletion(rawText, fallbackModel) {
               continue;
             }
             if (transientNet) {
-              slot.controller.onRateLimit(policy.aimdCooldownMs);
+              slot.consecutiveNetErrors += 1;
               if (slot.proxyUrl) {
-                const hint = `Slot "${slot.slotId}" hit transient proxy/network error (${lastError.slice(0, 120)}). If your proxy subscription refreshed or a node went offline, run "ensure-egress --provider ${slot.providerId}" to re-pin the port in-place.`;
+                const healRes = await maybeAutoHealProvider(slot.providerId, 'runtime-proxy-disconnect');
+                if (healRes?.ok) {
+                  return { ok: false, requeue: true, reason: `Auto-healed proxy egress on ${slot.providerId} after: ${lastError}` };
+                }
+                const hint = `Slot "${slot.slotId}" hit transient proxy/network error (${lastError.slice(0, 120)}). Auto-heal unavailable; run "ensure-egress --provider ${slot.providerId}" to re-pin the port in-place.`;
                 if (!runtimeWarnings.includes(hint)) runtimeWarnings.push(hint);
               }
+              slot.controller.onRateLimit(policy.aimdCooldownMs);
               const hasHealthySibling = slotRuntime.some(
                 other => other !== slot && !other.controller.exhausted && (!manifest.strictProviderPin || other.providerId === slot.providerId)
               );
@@ -1030,6 +1120,7 @@ function parseSseChatCompletion(rawText, fallbackModel) {
     providerPlans: isolation.providerPlans,
     warnings: runtimeWarnings,
     ...(egressAudit ? { egressAudit } : {}),
+    ...(egressAutoHeals.length > 0 ? { egressAutoHeals } : {}),
     ...(cleanupSuggestions.length > 0 ? { cleanupSuggestions } : {}),
     byModel,
     slots: slotRuntime.map(s => ({
