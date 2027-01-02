@@ -722,7 +722,7 @@ export async function test({ rules }) {
 
     // Dead proxy on slot-1 must fail over transparently to healthy slot-2 with 0 item errors
     const deadProxyPort = 19991;
-    const failoverRes = await runFleetBatch({
+    const netFailoverRes = await runFleetBatch({
       manifest: {
         jobName: 'dead-proxy-failover',
         providerId: 'hackathon-cloud',
@@ -747,10 +747,10 @@ export async function test({ rules }) {
       env: {},
       allowWindowsRegistry: false
     });
-    assert.equal(failoverRes.status, 'completed');
-    assert.equal(failoverRes.completedItems, 2);
-    assert.equal(failoverRes.errorCount, 0);
-    assert.ok(failoverRes.warnings.some(w => w.includes('ensure-egress')), 'Must emit ensure-egress hint on dead proxy');
+    assert.equal(netFailoverRes.status, 'completed');
+    assert.equal(netFailoverRes.completedItems, 2);
+    assert.equal(netFailoverRes.errorCount, 0);
+    assert.ok(netFailoverRes.warnings.some(w => w.includes('ensure-egress')), 'Must emit ensure-egress hint on dead proxy');
 
     // ensureClashEgress dry-run re-pins a dead existing port IN-PLACE instead of allocating a brand-new port
     const mockClashHealth = http.createServer((req, res) => {
