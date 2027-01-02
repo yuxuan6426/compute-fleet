@@ -88,6 +88,10 @@ export function isTransientStatus(status) {
   return status === 408 || status === 409 || status === 429 || (status >= 500 && status <= 599);
 }
 
+export function isTransientNetworkError(message) {
+  return /socket disconnected|before secure TLS|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|Proxy CONNECT failed|Proxy unreachable|socket hang up|fetch failed/i.test(String(message || ''));
+}
+
 function parseRetryAfterMs(headers) {
   const raw = headers?.get?.('retry-after');
   if (!raw) return null;
@@ -778,9 +782,26 @@ function parseSseChatCompletion(rawText, fallbackModel) {
             break;
           } catch (err) {
             lastError = redactSecrets(err.message || String(err), allSecrets);
+            const transientNet = isTransientNetworkError(lastError);
             if (attempt < maxRetries) {
-              await sleep(Math.min(800 * attempt, 4000));
+              const baseDelay = transientNet
+                ? Math.min(Math.max(400, Math.round((policy.aimdCooldownMs || 3000) * (2 ** (attempt - 1)))), 12000)
+                : Math.min(800 * attempt, 4000);
+              await sleep(baseDelay);
               continue;
+            }
+            if (transientNet) {
+              slot.controller.onRateLimit(policy.aimdCooldownMs);
+              if (slot.proxyUrl) {
+                const hint = `Slot "${slot.slotId}" hit transient proxy/network error (${lastError.slice(0, 120)}). If your proxy subscription refreshed or a node went offline, run "ensure-egress --provider ${slot.providerId}" to re-pin the port in-place.`;
+                if (!runtimeWarnings.includes(hint)) runtimeWarnings.push(hint);
+              }
+              const hasHealthySibling = slotRuntime.some(
+                other => other !== slot && !other.controller.exhausted && (!manifest.strictProviderPin || other.providerId === slot.providerId)
+              );
+              if (hasHealthySibling) {
+                return { ok: false, requeue: true, reason: lastError };
+              }
             }
           } finally {
             clearTimeout(timer);

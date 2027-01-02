@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { calibrateProvider, FRONTIER_CONTEXT_LADDER_K } from './lib/calibrate.mjs';
 import {
+  ensureClashEgress,
   parseListenersFromYaml,
   removeListenersFromYaml,
   teardownClashEgress,
@@ -15,7 +16,7 @@ import { allocateSlotHeaderProfiles, sanitizeLocalPaths } from './lib/headers.mj
 import { planFleetIsolation } from './lib/isolation.mjs';
 import { AimdSlotController, assertAllowedModel, PolicyViolationError, resolvePolicy } from './lib/policy.mjs';
 import { listProviders, loadProvider, onboardProvider, resolveProviderSlots } from './lib/providers.mjs';
-import { readJsonl, runFleetBatch } from './lib/engine.mjs';
+import { isTransientNetworkError, readJsonl, runFleetBatch } from './lib/engine.mjs';
 import { probeFleet } from './lib/probe.mjs';
 import { expandManifestItems, listRecipes, scaffoldProjectTask } from './lib/recipes.mjs';
 
@@ -713,6 +714,105 @@ export async function test({ rules }) {
     assert.equal(emptyProbe.cleanupSuggestions?.length, 1);
     assert.equal(emptyProbe.cleanupSuggestions[0].reason, 'NO_ACTIVE_KEYS_WITH_LEFTOVER_EGRESS');
     assert.ok(emptyProbe.cleanupSuggestions[0].managedEnvVars.includes('TEAM_KEY_ALPHA_PROXY'));
+
+    // 5f. Subscription-refresh resilience: transient dead-proxy failover & in-place port re-pinning
+    assert.equal(isTransientNetworkError('Client network socket disconnected before secure TLS connection was established'), true);
+    assert.equal(isTransientNetworkError('Proxy unreachable (http://127.0.0.1:7898): connect ECONNREFUSED'), true);
+    assert.equal(isTransientNetworkError('HTTP 400 invalid JSON'), false);
+
+    // Dead proxy on slot-1 must fail over transparently to healthy slot-2 with 0 item errors
+    const deadProxyPort = 19991;
+    const failoverRes = await runFleetBatch({
+      manifest: {
+        jobName: 'dead-proxy-failover',
+        providerId: 'hackathon-cloud',
+        minJitterMs: 5,
+        maxJitterMs: 10,
+        slots: [
+          { id: 'dead-proxy-slot', apiKey: 'sk-dead-proxy-123456', proxyUrl: `http://127.0.0.1:${deadProxyPort}`, maxConcurrency: 1 },
+          { id: 'healthy-proxy-slot', apiKey: 'sk-good-proxy-654321', proxyUrl: proxy2.proxyUrl, maxConcurrency: 2 }
+        ],
+        model: 'Qwen3-32B',
+        items: [
+          { custom_id: 'fo-net-1', inputText: 'net1' },
+          { custom_id: 'fo-net-2', inputText: 'net2' }
+        ]
+      },
+      baseDir: sandbox,
+      outDir: join(sandbox, 'run-dead-proxy-failover'),
+      dataDir: isolatedDataDir,
+      rules: { fast: { aimdCooldownMs: 500 } },
+      maxRetries: 2,
+      verifyEgressIp: false,
+      env: {},
+      allowWindowsRegistry: false
+    });
+    assert.equal(failoverRes.status, 'completed');
+    assert.equal(failoverRes.completedItems, 2);
+    assert.equal(failoverRes.errorCount, 0);
+    assert.ok(failoverRes.warnings.some(w => w.includes('ensure-egress')), 'Must emit ensure-egress hint on dead proxy');
+
+    // ensureClashEgress dry-run re-pins a dead existing port IN-PLACE instead of allocating a brand-new port
+    const mockClashHealth = http.createServer((req, res) => {
+      if (req.url === '/proxies') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          proxies: {
+            'Node-A': { name: 'Node-A', type: 'Vless' },
+            'Node-Fresh': { name: 'Node-Fresh', type: 'Vless' }
+          }
+        }));
+        return;
+      }
+      if (req.url.includes('/delay')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ delay: 65 }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise(r => mockClashHealth.listen(0, '127.0.0.1', r));
+    try {
+      const mcPort = mockClashHealth.address().port;
+      const healClashDir = join(sandbox, 'heal-clash');
+      mkdirSync(join(healClashDir, 'profiles'), { recursive: true });
+      const existingCfg = [
+        `external-controller: 127.0.0.1:${mcPort}`,
+        'secret: test-secret',
+        'listeners:',
+        '- name: hackathon-cloud-key2',
+        '  type: mixed',
+        `  port: ${deadProxyPort}`,
+        '  listen: 127.0.0.1',
+        '  proxy: "Node-A"',
+        ''
+      ].join('\n');
+      writeFileSync(join(healClashDir, 'profiles', 'Merge.yaml'), existingCfg, 'utf8');
+      writeFileSync(join(healClashDir, 'clash-verge.yaml'), existingCfg, 'utf8');
+
+      const healPlan = await ensureClashEgress({
+        providerId: 'hackathon-cloud',
+        dataDir: isolatedDataDir,
+        clashDir: healClashDir,
+        dryRun: true,
+        env: {
+          TEAM_KEY_1: 'sk-k1-123456',
+          TEAM_KEY_2: 'sk-k2-654321',
+          TEAM_KEY_2_PROXY: `http://127.0.0.1:${deadProxyPort}`
+        },
+        allowWindowsRegistry: false
+      });
+      assert.equal(healPlan.ok, true);
+      const repin = healPlan.plannedAdditions.find(p => p.label === 'TEAM_KEY_2');
+      assert.ok(repin, 'Dead proxy slot must be planned for in-place re-pinning');
+      assert.equal(repin.reusedExistingPort, true, 'Must reuse existing port in-place');
+      assert.equal(repin.listener.port, deadProxyPort, 'Must preserve exact existing port');
+      assert.equal(repin.listener.name, 'hackathon-cloud-key2', 'Must preserve existing listener name');
+      assert.equal(repin.listener.proxy, 'Node-Fresh', 'Must switch to unused healthy node');
+    } finally {
+      await new Promise(r => mockClashHealth.close(r));
+    }
 
     checks.push('distinct-proxy-tunnel-and-runtime-egress-guard');
 

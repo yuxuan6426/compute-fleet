@@ -459,6 +459,7 @@ export async function ensureClashEgress({
   }));
 
   const usedIps = new Set();
+  const keptPorts = new Set();
   const slotsNeedingEgress = [];
   let directReserved = false;
 
@@ -475,6 +476,8 @@ export async function ensureClashEgress({
     }
     if (ip && !usedIps.has(ip)) {
       usedIps.add(ip);
+      const p = parseLoopbackPort(slot.proxyUrl);
+      if (p) keptPorts.add(p);
     } else {
       slotsNeedingEgress.push(item);
     }
@@ -509,6 +512,10 @@ export async function ensureClashEgress({
     ...parseListenersFromYaml(mergeText),
     ...parseListenersFromYaml(runtimeText)
   ];
+  const existingByPort = new Map();
+  for (const l of existingListeners) {
+    if (l.port && !existingByPort.has(l.port)) existingByPort.set(l.port, l);
+  }
   const usedPorts = new Set(existingListeners.map(l => l.port).filter(Boolean));
   for (const s of slots) {
     const p = parseLoopbackPort(s.proxyUrl);
@@ -525,21 +532,34 @@ export async function ensureClashEgress({
   }
 
   let nextPort = Number(basePort) || 7898;
+  let candidateCursor = 0;
+  const allocatedPortsThisRun = new Set();
   const plannedAdditions = [];
   for (let i = 0; i < slotsNeedingEgress.length; i += 1) {
-    const { slot } = slotsNeedingEgress[i];
-    const node = candidateNodes[i];
-    while (usedPorts.has(nextPort)) nextPort += 1;
-    const assignedPort = nextPort;
-    usedPorts.add(assignedPort);
+    const { slot, ip } = slotsNeedingEgress[i];
+    const node = candidateNodes[candidateCursor++];
+    const ownPort = parseLoopbackPort(slot.proxyUrl);
+    const reuseOwnPort = Boolean(ownPort && !keptPorts.has(ownPort) && !allocatedPortsThisRun.has(ownPort));
+    let assignedPort;
+    if (reuseOwnPort) {
+      assignedPort = ownPort;
+    } else {
+      while (usedPorts.has(nextPort) || allocatedPortsThisRun.has(nextPort)) nextPort += 1;
+      assignedPort = nextPort;
+      usedPorts.add(assignedPort);
+    }
+    allocatedPortsThisRun.add(assignedPort);
+    const existingListener = reuseOwnPort ? existingByPort.get(assignedPort) : null;
     const suffix = String(slot.sourceTag || slot.slotId).toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
     plannedAdditions.push({
       slotId: slot.slotId,
       label: slot.label,
       proxyEnvVar: `${slot.label}_PROXY`,
       proxyUrl: `http://127.0.0.1:${assignedPort}`,
+      reusedExistingPort: reuseOwnPort,
+      reason: reuseOwnPort ? (ip ? 'ip-collision-repin' : 'dead-node-repin') : 'new-port-allocation',
       listener: {
-        name: `${providerId}-${suffix}`,
+        name: existingListener?.name || `${providerId}-${suffix}`,
         type: 'mixed',
         port: assignedPort,
         listen: '127.0.0.1',
@@ -567,19 +587,68 @@ export async function ensureClashEgress({
     copyFileSync(runtimePath, `${runtimePath}.bak`);
   }
 
-  const listenerDefs = plannedAdditions.map(p => p.listener);
-  const updatedMerge = upsertListenersInYaml(mergeText, listenerDefs);
-  const updatedRuntime = upsertListenersInYaml(runtimeText, listenerDefs);
-  writeFileSync(mergePath, updatedMerge, 'utf8');
-  writeFileSync(runtimePath, updatedRuntime, 'utf8');
+  async function applyAndProbe() {
+    const listenerDefs = plannedAdditions.map(p => p.listener);
+    const updatedMerge = upsertListenersInYaml(mergeText, listenerDefs);
+    const updatedRuntime = upsertListenersInYaml(runtimeText, listenerDefs);
+    writeFileSync(mergePath, updatedMerge, 'utf8');
+    writeFileSync(runtimePath, updatedRuntime, 'utf8');
 
-  const reloadRes = await clashApiFetch(controller, '/configs?force=true', {
-    method: 'PUT',
-    body: { payload: updatedRuntime },
-    timeoutMs: 10000
-  });
-  if (!reloadRes.ok) {
-    throw new Error(`Mihomo hot-reload failed with HTTP ${reloadRes.status}: ${reloadRes.text.slice(0, 200)}`);
+    const reloadRes = await clashApiFetch(controller, '/configs?force=true', {
+      method: 'PUT',
+      body: { payload: updatedRuntime },
+      timeoutMs: 10000
+    });
+    if (!reloadRes.ok) {
+      throw new Error(`Mihomo hot-reload failed with HTTP ${reloadRes.status}: ${reloadRes.text.slice(0, 200)}`);
+    }
+
+    const overrideProxyMap = new Map(plannedAdditions.map(p => [p.slotId, p.proxyUrl]));
+    const probes = await Promise.all(slots.map(async slot => {
+      const effectiveProxy = overrideProxyMap.get(slot.slotId) ?? slot.proxyUrl;
+      const transport = createSlotTransport({ proxyUrl: effectiveProxy, keepAlive: false, maxSockets: 1 });
+      try {
+        const res = await probeSlotEgressIp(slot, { fetchImpl: transport.fetchImpl });
+        return {
+          slotId: slot.slotId,
+          label: slot.label,
+          proxyUrl: effectiveProxy,
+          egressIp: res.ip,
+          egressDetail: res.detail || null
+        };
+      } finally {
+        transport.close();
+      }
+    }));
+    return { listenerDefs, probes };
+  }
+
+  let { listenerDefs, probes: finalProbes } = await applyAndProbe();
+  // Auto-rotate planned slots if subscription update caused different node names to share an exit IP
+  for (let round = 0; round < 3 && candidateCursor < candidateNodes.length; round += 1) {
+    const seen = new Set();
+    const collidingIds = new Set();
+    // Keep non-planned healthy slots' IPs fixed first
+    const plannedSet = new Set(plannedAdditions.map(p => p.slotId));
+    for (const pr of finalProbes) {
+      if (!plannedSet.has(pr.slotId) && pr.egressIp) seen.add(pr.egressIp);
+    }
+    for (const pr of finalProbes) {
+      if (!plannedSet.has(pr.slotId)) continue;
+      if (!pr.egressIp || seen.has(pr.egressIp)) collidingIds.add(pr.slotId);
+      else seen.add(pr.egressIp);
+    }
+    if (collidingIds.size === 0) break;
+    let rotated = false;
+    for (const item of plannedAdditions) {
+      if (!collidingIds.has(item.slotId) || candidateCursor >= candidateNodes.length) continue;
+      const nextNode = candidateNodes[candidateCursor++];
+      item.listener.proxy = nextNode.name;
+      item.nodeDelayMs = nextNode.delay;
+      rotated = true;
+    }
+    if (!rotated) break;
+    ({ listenerDefs, probes: finalProbes } = await applyAndProbe());
   }
 
   const persistedVars = [];
@@ -615,25 +684,6 @@ export async function ensureClashEgress({
     listeners: mergedLeaseListeners,
     envVars: mergedLeaseEnvVars
   }, null, 2) + '\n', 'utf8');
-
-  // Re-verify real egress IPs across all slots after reload
-  const overrideProxyMap = new Map(plannedAdditions.map(p => [p.slotId, p.proxyUrl]));
-  const finalProbes = await Promise.all(slots.map(async slot => {
-    const effectiveProxy = overrideProxyMap.get(slot.slotId) ?? slot.proxyUrl;
-    const transport = createSlotTransport({ proxyUrl: effectiveProxy, keepAlive: false, maxSockets: 1 });
-    try {
-      const res = await probeSlotEgressIp(slot, { fetchImpl: transport.fetchImpl });
-      return {
-        slotId: slot.slotId,
-        label: slot.label,
-        proxyUrl: effectiveProxy,
-        egressIp: res.ip,
-        egressDetail: res.detail || null
-      };
-    } finally {
-      transport.close();
-    }
-  }));
 
   const finalIps = finalProbes.map(p => p.egressIp).filter(Boolean);
   const distinctVerified = finalIps.length === finalProbes.length && new Set(finalIps).size === finalIps.length;
