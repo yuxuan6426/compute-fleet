@@ -96,7 +96,11 @@
       <div class="container">
         <div class="section-head">
           <span class="kicker">AI-NATIVE PROMPT BAY</span>
-          <h2 data-i18n="prompt.title">一句话交给任意 Coding Agent，不新建能力直接复用</h2>
+          <h2 data-i18n="prompt.title">一句话交给任意 Coding Agent，零新建接入或原地无损更新</h2>
+        </div>
+        <div class="tabs" role="tablist" aria-label="Prompt Mode">
+          <button class="tab prompt-tab active" type="button" data-prompt-mode="install" data-i18n="prompt.tabInstall">01 首次部署与接入</button>
+          <button class="tab prompt-tab" type="button" data-prompt-mode="upgrade" data-i18n="prompt.tabUpgrade">02 原地一键更新（免卸载重装）</button>
         </div>
         <div class="prompt-box">
           <pre id="prompt-text" data-i18n="prompt.body">请将 https://github.com/yuxuan6426/compute-fleet.git 克隆到固定永久目录（Windows 推荐 D:\ASC\suites\compute-fleet，macOS/Linux 推荐 ~/ASC/suites/compute-fleet）并运行 node asc.mjs pulse，直接复用内置 onboard / calibrate / ensure-egress / run / teardown-egress 接入我的第三方平台环境变量与文档链接（无需新建重复脚本），并在该批次算力耗尽时主动询问我是否拆除临时代理端口与 *_PROXY 变量。</pre>

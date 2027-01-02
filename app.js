@@ -25,8 +25,11 @@
       'panel.isolate': '每槽位独享连接池与 8 套互斥客户端轮廓；支持全代理与 1 直连 + 独立代理并行，发包前自动校验真实出口 IP 防撞降级；提供 ensure-egress / teardown-egress 一键建拆本地固定节点端口并在耗尽时主动提醒清理。',
       'panel.batch': '跨平台队列按就绪槽位派发消除队头阻塞，内建 SSE 流式聚合、429 AIMD 控速、402 槽位故障转移、长推理 240s 默认超时与逐条 fsync 的 JSONL 零重复断点续跑。',
       'panel.contracts': '通过 domain/skill.json 导出 fleet-probe@1、fleet-batch@1、fleet-onboard@1，与 exam-review-forge 及 workspace-showcase 双向互链且零环路。',
-      'prompt.title': '一句话交给任意 Coding Agent，不新建能力直接复用',
+      'prompt.title': '一句话交给任意 Coding Agent，零新建接入或原地无损更新',
+      'prompt.tabInstall': '01 首次部署与接入',
+      'prompt.tabUpgrade': '02 原地一键更新（免卸载重装）',
       'prompt.body': '请将 https://github.com/yuxuan6426/compute-fleet.git 克隆到固定永久目录（Windows 推荐 D:\\ASC\\suites\\compute-fleet，macOS/Linux 推荐 ~/ASC/suites/compute-fleet）并运行 node asc.mjs pulse，直接复用内置 onboard / calibrate / ensure-egress / run / teardown-egress 接入我的第三方平台环境变量与文档链接（无需新建重复脚本），并在该批次算力耗尽时主动询问我是否拆除临时代理端口与 *_PROXY 变量。',
+      'prompt.upgrade': '请帮我原地更新本机已安装的 Compute Fleet 套件（严禁卸载重装，保留 data/、.env 与 .local/ 本地配置）：先定位已有套件目录（Windows 推荐 D:\\ASC\\suites\\compute-fleet，macOS/Linux 推荐 ~/ASC/suites/compute-fleet），执行 git pull --ff-only 拉取 https://github.com/yuxuan6426/compute-fleet.git 最新提交，再依次运行 node asc.mjs pulse 与 node asc.mjs audit 复核宿主绑定与全部验收测试。',
       'prompt.copy': '复制指令',
       'prompt.copied': '已复制',
       'eco.title': '与 ASC 2.0 核心及关联开源仓库互链',
@@ -63,8 +66,11 @@
       'panel.isolate': 'Each slot receives an isolated pool and unique client profile; supports distinct proxies or 1 direct + proxies with preflight real egress IP checks, plus symmetric ensure-egress / teardown-egress cleanup.',
       'panel.batch': 'Ready-slot queue scanning removes cross-provider head-of-line blocking, backed by native SSE assembly, 429 AIMD, 402 failover, 240s timeouts, and fsync JSONL resume.',
       'panel.contracts': 'Exports fleet-probe@1, fleet-batch@1, and fleet-onboard@1 in domain/skill.json, cross-linked with exam-review-forge and workspace-showcase.',
-      'prompt.title': 'One-Sentence Reuse Without Writing New Tooling',
+      'prompt.title': 'One-Sentence Install or In-Place Upgrade for Any Coding Agent',
+      'prompt.tabInstall': '01 First-Time Install',
+      'prompt.tabUpgrade': '02 In-Place Upgrade (No Reinstall)',
       'prompt.body': 'Clone https://github.com/yuxuan6426/compute-fleet.git into a permanent local directory (Windows: D:\\ASC\\suites\\compute-fleet, macOS/Linux: ~/ASC/suites/compute-fleet), run node asc.mjs pulse, directly reuse built-in onboard / calibrate / ensure-egress / run / teardown-egress for my provider env and docs URL without creating new scripts, and proactively ask me whether to run teardown-egress once credits are depleted.',
+      'prompt.upgrade': 'Update my locally installed Compute Fleet suite in-place without uninstalling or touching data/, .env, or .local/ files: locate the existing suite directory (Windows: D:\\ASC\\suites\\compute-fleet, macOS/Linux: ~/ASC/suites/compute-fleet), run git pull --ff-only from https://github.com/yuxuan6426/compute-fleet.git, then run node asc.mjs pulse and node asc.mjs audit to verify host bindings and all acceptance tests.',
       'prompt.copy': 'Copy Prompt',
       'prompt.copied': 'Copied',
       'eco.title': 'Cross-Linked Across the ASC 2.0 Ecosystem',
@@ -82,6 +88,7 @@
   let lang = params.get('lang') === 'en' ? 'en' : 'zh';
   let theme = params.get('theme') === 'dark' ? 'dark' : 'light';
   let activeTab = 'calibrate';
+  let activePromptMode = 'install';
 
   const root = document.documentElement;
   const langBtn = document.getElementById('lang-toggle');
@@ -90,6 +97,13 @@
   const copyBtn = document.getElementById('copy-prompt');
   const promptEl = document.getElementById('prompt-text');
   const archImg = document.getElementById('arch-diagram');
+
+  function syncPromptText() {
+    const dict = I18N[lang];
+    if (promptEl) {
+      promptEl.textContent = activePromptMode === 'upgrade' ? dict['prompt.upgrade'] : dict['prompt.body'];
+    }
+  }
 
   function syncDiagram() {
     if (archImg) {
@@ -116,18 +130,27 @@
       tabDesc.textContent = dict[`panel.${activeTab}`];
     }
     if (langBtn) langBtn.textContent = lang === 'zh' ? 'EN' : '中文';
+    syncPromptText();
     syncDiagram();
   }
 
   if (langBtn) langBtn.addEventListener('click', () => applyLang(lang === 'zh' ? 'en' : 'zh'));
   if (themeBtn) themeBtn.addEventListener('click', () => applyTheme(theme === 'dark' ? 'light' : 'dark'));
 
-  document.querySelectorAll('.tab').forEach(btn => {
+  document.querySelectorAll('.tab[data-tab]').forEach(btn => {
     btn.addEventListener('click', () => {
       activeTab = btn.getAttribute('data-tab') || 'calibrate';
-      document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b === btn));
+      document.querySelectorAll('.tab[data-tab]').forEach(b => b.classList.toggle('active', b === btn));
       const dict = I18N[lang];
       if (tabDesc && dict[`panel.${activeTab}`]) tabDesc.textContent = dict[`panel.${activeTab}`];
+    });
+  });
+
+  document.querySelectorAll('.prompt-tab[data-prompt-mode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      activePromptMode = btn.getAttribute('data-prompt-mode') || 'install';
+      document.querySelectorAll('.prompt-tab[data-prompt-mode]').forEach(b => b.classList.toggle('active', b === btn));
+      syncPromptText();
     });
   });
 
